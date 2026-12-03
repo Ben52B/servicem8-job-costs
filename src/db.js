@@ -408,6 +408,8 @@ function migrateColumns(db) {
   db.prepare("UPDATE invoices SET status = 'processing', error = NULL WHERE error = 'Invoice reading is not set up (check ANTHROPIC_API_KEY).' OR error LIKE '%out of credit%'").run();
   // the job / PO / site a line is for, when the invoice says (for invoices covering several jobs)
   if (!db.prepare('PRAGMA table_info(items)').all().some((x) => x.name === 'job_ref')) db.exec('ALTER TABLE items ADD COLUMN job_ref TEXT');
+  // a statement's total as read when it arrived (shown in Past checks before the check has run)
+  if (!db.prepare('PRAGMA table_info(statement_checks)').all().some((x) => x.name === 'arrived_total')) db.exec('ALTER TABLE statement_checks ADD COLUMN arrived_total REAL');
   // brought in on purpose (ticked in "Import from Outlook"): never dropped quietly, always left in the Inbox to approve
   if (!db.prepare('PRAGMA table_info(invoices)').all().some((x) => x.name === 'chosen')) db.exec('ALTER TABLE invoices ADD COLUMN chosen INTEGER NOT NULL DEFAULT 0');
   // scope 'supplier': everything from that supplier is ignored (not just the one bill)
@@ -768,7 +770,7 @@ function createRepo(db, dataDir) {
     },
     listChecks(accountUUID) {
       return db.prepare(`SELECT id, status, file_name, supplier, statement_date, date_from, date_to, error, created_at, finished_at,
-        json_extract(statement, '$.total_due') AS total_due, json_extract(reconcile, '$.checked_total_inc_gst') AS period_total,
+        COALESCE(json_extract(statement, '$.total_due'), arrived_total) AS total_due, json_extract(reconcile, '$.checked_total_inc_gst') AS period_total,
         json_extract(reconcile, '$.checked_count') AS period_count FROM statement_checks WHERE account_key = ? ORDER BY id DESC LIMIT 50`).all(accountUUID ?? '');
     },
     updateCheck(id, fields) {

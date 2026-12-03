@@ -60,6 +60,10 @@
   .rule .txt { white-space: pre-wrap; cursor: text; }
   .lnk { background: none; border: 0; padding: 0 1px; color: var(--brand-dark); text-decoration: underline; cursor: pointer; font: inherit; font-weight: 700; box-shadow: none; }
   table.t { width: 100%; border-collapse: collapse; }
+  /* past checks: across the page under both boxes; dates and amounts on one line; scrolls inside its box on a phone */
+  .panel.past { margin-top: 14px; } .tscroll { overflow-x: auto; }
+  .past table.t td:nth-child(1), .past table.t td:nth-child(3), .past table.t td:nth-child(4), .past table.t td:nth-child(5), .past table.t td:nth-child(6) { white-space: nowrap; }
+  .past table.t td:nth-child(2) { min-width: 180px; } .past table.t th.num, .past table.t td.num { text-align: right; }
   table.t th { text-align: left; font-size: 11.5px; color: var(--muted); font-weight: 700; padding: 8px; border-bottom: 1px solid var(--line); }
   table.t td { padding: 8px; border-bottom: 1px solid var(--line2); vertical-align: top; }
   .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -185,12 +189,12 @@ function renderHome() {
         <div class="row" style="display:block"><textarea name="instructions" placeholder="Notes for this check only (optional), e.g. &quot;S668018 is the Danmar door for job 206594&quot;"></textarea></div>
         <div class="row"><button class="primary" type="submit">🔎 Run check</button></div>
       </form></div>
-    <div class="panel"><h2>Past checks</h2>${h.checks.length ? `<table class="t"><thead><tr><th>Run</th><th>Supplier</th><th>Statement</th><th class="num">Amount</th><th>Status</th><th></th></tr></thead><tbody>${checks}</tbody></table>` : '<div class="hint">No checks yet.</div>'}</div>
   </div><div>
     <div class="panel"><h2>Price lists &amp; rules</h2><div class="hint">The check uses your ${h.priceLists.length} price list${h.priceLists.length === 1 ? '' : 's'} and ${h.rules.filter((r) => r.active).length} rule${h.rules.filter((r) => r.active).length === 1 ? '' : 's'}.</div>
       ${h.priceLists.map((p) => `<div class="muted" style="font-size:13px">• <b>${esc(p.supplier)}</b> – ${esc(p.name || '')}</div>`).join('')}
       <div class="row"><a class="btn" href="/prices?t=${T}">💲 Prices &amp; rules</a></div></div>
-  </div></div>`;
+  </div></div>
+  <div class="panel past"><h2 style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">Past checks${h.checks.some((c) => c.status === 'waiting') ? `<span style="flex:1"></span><button class="primary" data-run-all-waiting>▶ Run all waiting (${h.checks.filter((c) => c.status === 'waiting').length})</button>` : ''}</h2>${h.checks.length ? `<div class="tscroll"><table class="t"><thead><tr><th>Run</th><th>Supplier</th><th>Statement</th><th class="num">Amount</th><th>Status</th><th></th></tr></thead><tbody>${checks}</tbody></table></div>` : '<div class="hint">No checks yet.</div>'}</div>`;
 }
 
 // The rest of the statement when only part of it was checked: one line, then a quick look at earlier months.
@@ -338,6 +342,11 @@ document.addEventListener('click', async (e) => {
   const t = e.target.closest('button, [data-rule-edit], tr[data-open-check], tr[data-toggle]');
   if (!t) return;
   const d = t.dataset;
+  if (d.runAllWaiting !== undefined) {
+    t.disabled = true; t.textContent = 'Starting…';
+    try { const r = await api('/checks/run-waiting', { method: 'POST' }); toast(`${r.started} check${r.started === 1 ? '' : 's'} started – they run one after another`); } catch (x) { toast(x.message); }
+    return loadHome();
+  }
   try {
     if (d.saveRule) {
       e.stopPropagation();

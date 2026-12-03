@@ -146,7 +146,7 @@ async function load() {
       <a class="tile ${d.toPay > 0 ? 'warn' : ''}" href="${link('bills')}"><div class="l">🧾 To pay</div><div class="v">${money(d.toPay)}</div><div class="s">${d.unpaidCount} unpaid bill${d.unpaidCount === 1 ? '' : 's'} (inc GST)</div></a>
       ${alerts ? `<a class="tile bad" href="${link('bills')}"><div class="l">⚠ Before you pay</div><div class="v">${alerts}</div><div class="s">${[d.duplicates && d.duplicates + ' duplicate' + (d.duplicates === 1 ? '' : 's'), d.flagged && d.flagged + ' flagged by a statement check'].filter(Boolean).join(' · ')}</div></a>` : ''}
       <a class="tile" href="${link('stock')}"><div class="l">📦 Stock</div><div class="v">${money(d.stockLeft)}</div><div class="s">left, ex GST</div></a>
-      ${d.statementsWaiting ? `<a class="tile warn" href="${link('checks')}"><div class="l">🔎 Statements</div><div class="v">${d.statementsWaiting}</div><div class="s">waiting to be checked</div></a>` : ''}
+      ${d.statementsWaiting ? `<a class="tile warn" href="${link('checks')}"><div class="l">🔎 Statements</div><div class="v">${d.statementsWaiting}</div><div class="s">being checked</div></a>` : ''}
     </div>
     ${(d.sameSupplier || []).length ? `<div class="same"><b>⚠ ${d.sameSupplier.length} job${d.sameSupplier.length === 1 ? '' : 's'} with two or more invoices from the same supplier</b>
       <span class="muted"> – check none is the same order invoiced twice</span>

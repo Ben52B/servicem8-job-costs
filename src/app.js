@@ -361,8 +361,15 @@ function createApp({ config, repo, processor, fetchJobImpl = fetchJob, fetchActi
     const rel = saveFile(path.join(folderFor(inv.account_uuid), 'statements'), name, fs.readFileSync(path.join(repo.filesDir, inv.file_path)));
     const c = repo.createCheck(inv.account_uuid ?? null, { fileName: name, filePath: rel, mimeType: inv.mime_type });
     repo.updateCheck(c.id, { status: 'waiting', supplier: read.supplier_name || null, statement_date: read.invoice_date || null });
+    if (read.total != null && isFinite(read.total)) repo.db.prepare('UPDATE statement_checks SET arrived_total = ? WHERE id = ?').run(Math.round(read.total * 100) / 100, c.id);
+    // run it straight away (one statement at a time), so the report is ready when it's opened
+    if (checker) {
+      repo.updateCheck(c.id, { status: 'reading', error: null, attempts: 0 });
+      statementQueue = statementQueue.then(() => runCheck(inv.account_uuid ?? null, c.id)).catch((e) => console.error(`Statement check ${c.id}: ${e.message}`));
+    }
     return c;
   };
+  let statementQueue = Promise.resolve();
   // ---------- price check of each invoice as it arrives ----------
   let priceQueue = Promise.resolve(); // one at a time
   function priceCheck(invoiceId, { priceListId = null, auto = false, note = null } = {}) {
@@ -1254,7 +1261,7 @@ window.addEventListener('message', function (e) {
       toPay: Math.round(unpaid.reduce((a, b) => a + (Number(b.total) || 0), 0) * 100) / 100,
       duplicates: unpaid.filter((b) => b.twin).length, flagged: flags.size, stockLeft: repo.listStock(req.account).leftTotal,
       sameSupplier: repo.sameSupplierOnJobs(req.account), readerWarning: readerWarning(req.account),
-      statementsWaiting: repo.listChecks(req.account).filter((c) => c.status === 'waiting').length,
+      statementsWaiting: repo.listChecks(req.account).filter((c) => ['waiting', 'reading', 'checking'].includes(c.status)).length,
       jobs: repo.listJobs(req.account).slice(0, 300).map((j) => ({ job_uuid: j.job_uuid, job_number: j.job_number, job_title: j.job_title })) });
   });
   // Every job with two or more invoices from the same supplier; "they're right" hides that set
@@ -1696,7 +1703,7 @@ window.addEventListener('message', function (e) {
     }
     res.json({ ...repo.getUnassigned(req.account), jobs: repo.listJobs(req.account), inboxAddress: inboxAddress(acc.inbox_code, config),
       recent: repo.listRecentlyApproved(req.account), outlookHours: outlook.scheduleText(hoursOf(req.account)),
-      statementsWaiting: repo.listChecks(req.account).filter((c) => c.status === 'waiting').length,
+      statementsWaiting: repo.listChecks(req.account).filter((c) => ['waiting', 'reading', 'checking'].includes(c.status)).length,
       askIgnore: settingsFor(req.account).ask_ignore_on_delete !== false, readerWarning: readerWarning(req.account),
       job: req.job ? { job_uuid: req.job.job_uuid, job_number: req.job.job_number } : null });
   });
@@ -2307,6 +2314,16 @@ window.addEventListener('message', function (e) {
     res.type(c.mime_type || 'application/pdf').sendFile(path.join(repo.filesDir, c.file_path));
   });
   // Run again (e.g. after adding a rule or a newer price list). The statement isn't read again.
+  // ▶ Run all waiting: every "not run yet" statement, one after another
+  api.post('/checks/run-waiting', (req, res) => {
+    if (!checker) return res.status(500).json({ error: 'Statement checks aren\u2019t set up on the server (ANTHROPIC_API_KEY).' });
+    const waiting = repo.listChecks(req.account).filter((c) => c.status === 'waiting');
+    for (const c of waiting) {
+      repo.updateCheck(c.id, { status: 'reading', error: null, attempts: 0 });
+      statementQueue = statementQueue.then(() => runCheck(req.account, c.id)).catch((e) => console.error(`Statement check ${c.id}: ${e.message}`));
+    }
+    res.json({ ok: true, started: waiting.length });
+  });
   api.post('/checks/:id/rerun', (req, res) => {
     const c = repo.getCheck(req.account, req.params.id);
     if (!c) return res.status(404).json({ error: 'Not found' });

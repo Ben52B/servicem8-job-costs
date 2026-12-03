@@ -1246,12 +1246,16 @@ test('statement check: price lists and rules are kept per business; each stateme
     assert.equal((await call(t, '/inbox/upload', { method: 'POST', body: sfd })).status, 201);
     await processor.idle();
     const home = await call(t, '/checks').then((x) => x.json());
-    const waiting = home.checks.find((x) => x.status === 'waiting');
+    const waiting = home.checks.find((x) => x.file_name === 'Gliderol Statement October.pdf');
     assert.ok(waiting, 'filed under Statement check');
     assert.equal(waiting.supplier, 'Gliderol International Pty Ltd');
+    assert.ok(['reading', 'checking', 'done'].includes(waiting.status), 'run straight away, not left waiting');
+    assert.ok(waiting.total_due != null, 'its amount shows straight away');
     assert.ok(!repo.db.prepare("SELECT 1 FROM invoices WHERE file_name = 'Gliderol Statement October.pdf'").get(), 'not left as an invoice');
     const inboxData = await call(t, '/inbox').then((x) => x.json());
-    assert.equal(inboxData.statementsWaiting, 1, 'the Inbox says where it went');
+    assert.ok(inboxData.statementsWaiting <= 1, 'the Inbox says where it went (while it is being checked)');
+    // let the automatic run finish before running it again
+    for (let k = 0; k < 100 && ['reading', 'checking'].includes(repo.db.prepare('SELECT status FROM statement_checks WHERE id = ?').get(waiting.id).status); k++) await new Promise((r) => setTimeout(r, 20));
     // run it, for October only
     assert.equal((await call(t, `/checks/${waiting.id}/rerun`, { method: 'POST', json: { date_from: '2026-09-01', date_to: '2026-09-30' } })).status, 200);
     let w;
