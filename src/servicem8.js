@@ -300,6 +300,21 @@ async function sm8(method, path, accessToken, { json, body, headers = {}, raw = 
   return { uuid: res.headers.get('x-record-uuid'), data: t ? (() => { try { return JSON.parse(t); } catch { return t; } })() : null };
 }
 
+/**
+ * Has the customer paid us for this job? { status: 'paid' | 'part' | 'unpaid' | 'not_invoiced', invoiced, paid, job_status }
+ * or { status: 'no_access' } when Job Costs isn't allowed to read job payments (approve it again in ServiceM8).
+ */
+async function fetchJobPayments(jobUUID, accessToken) {
+  const { data: job } = await sm8('GET', `job/${encodeURIComponent(jobUUID)}.json`, accessToken);
+  let pays;
+  try { pays = (await sm8('GET', `jobpayment.json?%24filter=${encodeURIComponent(`job_uuid eq '${jobUUID}'`)}`, accessToken)).data; }
+  catch (e) { if (/\b(401|403)\b/.test(e.message)) return { status: 'no_access', job_status: job && job.status }; throw e; }
+  const paid = Math.round((Array.isArray(pays) ? pays : []).filter((p) => String(p.active) !== '0').reduce((s, p) => s + (Number(p.amount) || 0), 0) * 100) / 100;
+  const invoiced = Math.round((Number(job && job.total_invoice_amount) || 0) * 100) / 100;
+  const status = invoiced <= 0.004 ? (paid > 0.004 ? 'part' : 'not_invoiced') : paid >= invoiced - 0.01 ? 'paid' : paid > 0.004 ? 'part' : 'unpaid';
+  return { status, invoiced, paid, owing: Math.max(0, Math.round((invoiced - paid) * 100) / 100), job_status: job && job.status };
+}
+
 /** PDFs and photos attached to these jobs (the job's diary files). */
 async function listJobFiles(jobUUIDs, accessToken) {
   const out = [];
@@ -357,5 +372,5 @@ const removeJobNote = (uuid, accessToken) => sm8('DELETE', `note/${encodeURIComp
 module.exports = {
   verifyEvent, fetchJob, fetchActiveJobs, looksLikeStockJob, extractToken, fullPriceFromLines, findJobByNumber,
   authorizeUrl, exchangeCode, refreshAccessToken, fetchAccount,
-  listJobFiles, downloadJobFile, addJobFile, addJobNote, updateJobNote, removeJobFile, removeJobNote,
+  listJobFiles, downloadJobFile, addJobFile, addJobNote, updateJobNote, removeJobFile, removeJobNote, fetchJobPayments,
 };

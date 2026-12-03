@@ -170,10 +170,10 @@ function payBox(ps) {
   const miss = ps.not_in_job_costs.count ? `<div style="margin-top:6px">${ps.not_in_job_costs.count} invoice${ps.not_in_job_costs.count === 1 ? '' : 's'} on the statement (${money(ps.not_in_job_costs.amount)}) ${ps.not_in_job_costs.count === 1 ? 'isn\u2019t' : 'aren\u2019t'} in Job Costs, so ${ps.not_in_job_costs.count === 1 ? 'its' : 'their'} payment can\u2019t be checked: ${ps.not_in_job_costs.references.map((r) => esc(r)).join(', ')}.</div>` : '';
   if (!ps.unpaid.length) {
     const owes = ps.statement_total_due != null && ps.statement_total_due > 0.005;
-    return `<div class="money ${miss || owes ? '' : 'ok'}" style="${miss || owes ? 'background:#fef3c7;border-color:#fde68a' : ''}">✅ <b>All ${ps.paid.count} invoice${ps.paid.count === 1 ? '' : 's'} on this statement found in Job Costs ${ps.paid.count === 1 ? 'is' : 'are'} paid</b> (${money(ps.paid.amount)}).
+    return `<div class="money ${miss || owes ? '' : 'ok'}" style="${miss || owes ? 'background:#fef3c7;border-color:#fde68a' : ''}">🧾 <b>We\u2019ve paid the supplier: all ${ps.paid.count} invoice${ps.paid.count === 1 ? '' : 's'} on this statement found in Job Costs ${ps.paid.count === 1 ? 'is' : 'are'} paid</b> (${money(ps.paid.amount)}).
       ${owes ? `<div style="margin-top:6px">The statement still says <b>${money(ps.statement_total_due)}</b> is owed – a payment they haven\u2019t received yet, or something not in Job Costs.</div>` : ''}${miss}</div>`;
   }
-  return `<div class="money bad"><b>💰 ${money(ps.unpaid_total)} still to pay on this statement – ${ps.unpaid.length} invoice${ps.unpaid.length === 1 ? '' : 's'}</b>${ps.overdue.count ? ` · <b>⚠ ${money(ps.overdue.amount)} overdue</b> (${ps.overdue.count})` : ''}
+  return `<div class="money bad"><b>🧾 ${money(ps.unpaid_total)} still to pay the supplier – ${ps.unpaid.length} invoice${ps.unpaid.length === 1 ? '' : 's'}</b>${ps.overdue.count ? ` · <b>⚠ ${money(ps.overdue.amount)} overdue</b> (${ps.overdue.count})` : ''}
     <span class="muted"> · ${ps.paid.count} paid (${money(ps.paid.amount)})</span>
     <ul>${ps.unpaid.map((x) => `<li><button class="lnk" data-ref="${esc(x.reference)}">${esc(x.reference)}</button> · <b>${money(x.amount)}</b>${x.jobs.length ? ' · job ' + x.jobs.map((j) => `<button class="lnk" data-job="${esc(j)}" data-inv="${x.invoice_id}">#${esc(j)}</button>`).join(', ') : ''} ·
       ${x.overdue_days > 0 ? `<b style="color:var(--bad)">OVERDUE ${days(x.overdue_days)}</b> (due ${esc(fmtDate(x.due_date))})` : x.due_date ? `due ${esc(fmtDate(x.due_date))}` : '<span class="muted">no due date</span>'}</li>`).join('')}</ul>${miss}</div>`;
@@ -253,7 +253,7 @@ function suggestRule(text, supplier) {
 function renderCheck() {
   const c = check;
   const back = `<div class="row" style="margin:0 0 10px"><button data-home>← All checks</button>
-    <a class="btn" href="/api/checks/${c.id}/file?t=${T}" target="_blank" rel="noopener">View statement</a>
+    <a class="btn" href="${(c.mime_type || 'application/pdf') === 'application/pdf' ? `/viewer.html?check=${c.id}&t=${T}&name=${encodeURIComponent((c.supplier || 'Supplier') + ' statement')}` : `/api/checks/${c.id}/file?t=${T}`}" target="_blank" rel="noopener">View statement</a>
     ${['reading', 'checking'].includes(c.status) ? '' : `<button data-rerun title="Uses your current rules and price lists">↻ Run again</button>`}
     <span style="flex:1"></span>${['reading', 'checking'].includes(c.status) ? '<button data-stop-check title="Stop now – the statement stays, ready to run again">■ Stop</button>' : ''}<button class="danger" data-del-check title="Removes the check and its statement">🗑 Delete check &amp; statement</button></div>`;
   const title = `<h2 style="margin:0 0 6px">${esc(c.supplier || c.file_name || 'Statement')}${c.statement_date ? ' · statement ' + esc(fmtDate(c.statement_date)) : ''}
@@ -303,6 +303,7 @@ function renderCheck() {
   // Worked out in code (plain arithmetic), shown before anything the AI wrote.
   const rc = c.reconcile;
   let moneyBar = '';
+  let restHtml = '';
   if (rc) {
     const issues = [];
     if (rc.statement_adds_up === false) issues.push(`The statement's lines add up to <b>${money(rc.statement_lines_total)}</b>, but its total says <b>${money(rc.statement_total)}</b>. Part of the statement may not have been read – check it.`);
@@ -314,9 +315,9 @@ function renderCheck() {
     moneyBar = issues.length
       ? `<div class="money bad">⚠ Money check: ${head}<ul>${issues.map((x) => `<li>${x}</li>`).join('')}</ul></div>`
       : `<div class="money ok">✓ Money check: ${head}. Every amount matches its invoice in Job Costs${(rc.not_in_job_costs || []).length ? ` (${rc.not_in_job_costs.length} not in Job Costs yet)` : ''}.</div>`;
-    if (rc.rest) moneyBar += restOfStatement(rc, c);
+    if (rc.rest) restHtml = restOfStatement(rc, c); // earlier months: at the bottom – the page is about the dates asked for
   }
-  $('#content').innerHTML = back + title + moneyBar + payBox(c.payStatus) + `
+  $('#content').innerHTML = back + title + `<div id="clientPay"><div class="money" style="background:#f4f7f6">👥 Checking in ServiceM8 whether the customers have paid these jobs…</div></div>` + moneyBar + payBox(c.payStatus) + `
     <div class="bottom">${linkify(r.summary || '')}</div>
     <div class="kpis"><div class="kpi"><span class="muted">Invoices</span><b>${rows.length}</b></div><div class="kpi"><span class="muted">Total inc GST</span><b>${money(total)}</b></div>
       <div class="kpi"><span class="muted">✓ OK</span><b>${count('ok')}</b></div><div class="kpi"><span class="muted">Check</span><b>${count('check')}</b></div>
@@ -327,7 +328,26 @@ function renderCheck() {
     <div class="panel"><h2>Each invoice <span class="muted" style="font-weight:600;font-size:12px">click a row for the details · invoice and job numbers open the job in a new window</span></h2>
       <table class="t"><thead><tr><th>Invoice</th><th>Date</th><th class="num">Inc GST</th><th>Job</th><th>Result</th><th>What we found</th></tr></thead><tbody>${table}</tbody></table>
       <div class="row" style="margin-top:12px">${okUnpaid.length ? `<button class="primary" data-pay="ok">✓ Mark the ${okUnpaid.length} OK invoice${okUnpaid.length === 1 ? '' : 's'} as paid</button>` : ''}
-        ${allUnpaid.length ? `<button data-pay="all">Mark all ${allUnpaid.length} as paid</button>` : '<span class="muted">All invoices found in Job Costs are paid.</span>'}</div></div>`;
+        ${allUnpaid.length ? `<button data-pay="all">Mark all ${allUnpaid.length} as paid</button>` : '<span class="muted">All invoices found in Job Costs are paid.</span>'}</div></div>` + restHtml;
+  loadClientPay(c.id);
+}
+// Have the customers paid us for these jobs? (ServiceM8: what each job was invoiced, and what's been paid)
+async function loadClientPay(id) {
+  const el = () => document.getElementById('clientPay');
+  let r;
+  try { r = await api(`/checks/${id}/clients`); } catch (e) { if (el()) el().innerHTML = ''; return; }
+  if (!el() || !check || check.id !== id) return;
+  if (!r.jobs.length) { el().innerHTML = ''; return; }
+  const chip = (j) => ({ paid: '<span class="chip v-ok">✓ Paid in full</span>', part: '<span class="chip v-check">Part paid</span>', unpaid: '<span class="chip v-problem">Not paid</span>',
+    not_invoiced: '<span class="chip v-waiting">Not invoiced yet</span>' })[j.status] || '<span class="chip">Unknown</span>';
+  const row = (j) => `<li><button class="lnk" data-job="${esc(j.job_number)}">#${esc(j.job_number)}</button>${j.client ? ' ' + esc(j.client) : ''} · ${chip(j)}
+    ${j.status === 'part' || j.status === 'unpaid' ? ` <b>${money(j.owing)} owing</b> <span class="muted">(invoiced ${money(j.invoiced)}, paid ${money(j.paid)})</span>` : j.status === 'paid' ? ` <span class="muted">${money(j.paid)}</span>` : ''}</li>`;
+  const order = { unpaid: 0, part: 1, not_invoiced: 2, unknown: 3, paid: 4 };
+  const jobs = r.jobs.slice().sort((a, b) => (order[a.status] ?? 3) - (order[b.status] ?? 3));
+  const head = r.all_paid ? `✅ <b>All ${r.jobs.length} job${r.jobs.length === 1 ? '' : 's'} on this statement ${r.jobs.length === 1 ? 'is' : 'are'} paid in full by the customer${r.jobs.length === 1 ? '' : 's'}</b>`
+    : r.owing_count ? `👥 <b>Customers still owe ${money(r.owing_total)} on ${r.owing_count} job${r.owing_count === 1 ? '' : 's'}</b>` : '👥 <b>Customer payments for these jobs</b>';
+  el().innerHTML = `<div class="money ${r.all_paid ? 'ok' : r.owing_count ? 'bad' : ''}">${head}<ul>${jobs.map(row).join('')}</ul>
+    ${r.no_access ? `<div style="margin-top:6px">Some jobs couldn\u2019t be checked: Job Costs needs permission to read job payments in ServiceM8. <a href="${esc(r.approve_url)}" target="_blank" rel="noopener">Approve Job Costs again</a> (once), then reopen this report.</div>` : ''}</div>`;
 }
 
 async function loadHome() {

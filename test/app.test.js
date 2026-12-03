@@ -97,6 +97,9 @@ const fetchJobImpl = async (uuid) => ({ quoteAmount: 5000, ...(JOBS[uuid] || { j
 const findJobByNumberImpl = async (num) => Object.keys(JOBS).find((u) => JOBS[u].jobNumber === num) || null;
 const fetchActiveJobsImpl = async () => [{ jobUUID: 'never-opened', jobNumber: '208999', jobTitle: '5 Pine Rd, Coburg', status: 'Work Order' }];
 
+// A pretend ServiceM8: what each job was invoiced to the customer and what they've paid.
+const CLIENT_PAY = {};
+const fakeJobPayments = async (jobUUID) => CLIENT_PAY[jobUUID] || { status: 'not_invoiced', invoiced: 0, paid: 0, owing: 0 };
 // A pretend mailbox for filing paid invoice emails.
 const filed = [];
 const fakeMailFiler = {
@@ -122,7 +125,7 @@ before(async () => {
   dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jobcosts-'));
   repo = openDb(dataDir);
   processor = createProcessor({ repo, analyzer: fakeAnalyzer, log: { error() {} } });
-  app = createApp({ config, repo, processor, fetchJobImpl, fetchActiveJobsImpl, findJobByNumberImpl, diaryApi: fakeDiary, mailFiler: fakeMailFiler });
+  app = createApp({ config, repo, processor, fetchJobImpl, fetchActiveJobsImpl, findJobByNumberImpl, diaryApi: fakeDiary, mailFiler: fakeMailFiler, jobPaymentsImpl: fakeJobPayments });
   await new Promise((r) => { server = app.listen(0, r); });
   base = `http://127.0.0.1:${server.address().port}`;
 });
@@ -2259,20 +2262,45 @@ test('statement report: all paid, or what’s left and what’s overdue (live fr
   const inv = (x) => ({ id: x.id, supplier: 'Gliderol', invoice_number: x.invoice_number, total: x.total, paid: false });
   const chk = repo.createCheck('acc-st', { fileName: 's.pdf', filePath: 'x', mimeType: 'application/pdf' });
   repo.updateCheck(chk.id, { status: 'done', supplier: 'Gliderol', statement: { total_due: 770, lines: [] }, matched: [
-    { reference: 'S1', amount: 1100, type: 'invoice', invoice: inv(a), jobs: [{ job_number: '209300' }] },
-    { reference: 'S2', amount: 550, type: 'invoice', invoice: inv(b), jobs: [{ job_number: '209300' }] },
-    { reference: 'S3', amount: 220, type: 'invoice', invoice: inv(c2), jobs: [{ job_number: '209300' }] },
-    { reference: 'S4', amount: 99, type: 'invoice', invoice: null, jobs: [] },
+    { reference: 'S1', date: '2026-10-01', amount: 1100, type: 'invoice', invoice: inv(a), jobs: [{ job_number: '209300' }] },
+    { reference: 'S2', date: '2026-10-02', amount: 550, type: 'invoice', invoice: inv(b), jobs: [{ job_number: '209300' }] },
+    { reference: 'S3', date: '2026-10-03', amount: 220, type: 'invoice', invoice: inv(c2), jobs: [{ job_number: '209300' }] },
+    { reference: 'S4', date: '2026-10-04', amount: 99, type: 'invoice', invoice: null, jobs: [] },
     { reference: 'PAYMENT', amount: -1100, type: 'payment', invoice: null, jobs: [] }] });
   let ps = (await json(t, `/checks/${chk.id}`)).payStatus;
   assert.deepEqual([ps.invoices, ps.paid.count, ps.paid.amount, ps.unpaid_total], [4, 1, 1100, 770]);
   assert.deepEqual(ps.unpaid.map((x) => [x.reference, x.overdue_days > 0]), [['S2', true], ['S3', false]], 'overdue first');
   assert.deepEqual([ps.overdue.count, ps.overdue.amount], [1, 550]);
   assert.deepEqual([ps.not_in_job_costs.count, ps.not_in_job_costs.amount, ps.not_in_job_costs.references], [1, 99, ['S4']]);
+  // have the customers paid us for the jobs on the statement? (from ServiceM8)
+  CLIENT_PAY['st-job'] = { status: 'part', invoiced: 5500, paid: 1650, owing: 3850 };
+  let cp = await json(t, `/checks/${chk.id}/clients`);
+  assert.deepEqual(cp.jobs.map((j) => [j.job_number, j.status, j.owing]), [['209300', 'part', 3850]]);
+  assert.deepEqual([cp.owing_total, cp.owing_count, cp.all_paid], [3850, 1, false]);
+  // only the dates asked for: a check for another month leaves this job out
+  repo.updateCheck(chk.id, { date_from: '2026-11-01', date_to: '2026-11-30' });
+  assert.deepEqual((await json(t, `/checks/${chk.id}/clients`)).jobs, []);
+  assert.equal((await json(t, `/checks/${chk.id}`)).payStatus.invoices, 0, 'the supplier side too');
+  repo.updateCheck(chk.id, { date_from: null, date_to: null });
   // paid since the check ran: it shows as paid now
   repo.setInvoicePaid(b.id, true); repo.setInvoicePaid(c2.id, true);
   ps = (await json(t, `/checks/${chk.id}`)).payStatus;
   assert.deepEqual([ps.unpaid.length, ps.paid.count, ps.paid.amount], [0, 3, 1870]);
+});
+
+test('reading what a customer paid for a job from ServiceM8: paid in full, part paid, no permission yet', async () => {
+  const { fetchJobPayments } = require('../src/servicem8');
+  const real = global.fetch;
+  const answer = (status, body) => ({ ok: status < 400, status, headers: { get: () => null }, text: async () => JSON.stringify(body) });
+  try {
+    global.fetch = async (url) => (/\/job\//.test(url) ? answer(200, { uuid: 'j', status: 'Completed', total_invoice_amount: '1199.00' })
+      : answer(200, [{ amount: '1199.00', active: 1 }, { amount: '50.00', active: 0 }]));
+    assert.deepEqual(await fetchJobPayments('j', 'tok'), { status: 'paid', invoiced: 1199, paid: 1199, owing: 0, job_status: 'Completed' });
+    global.fetch = async (url) => (/\/job\//.test(url) ? answer(200, { total_invoice_amount: 5500 }) : answer(200, [{ amount: 1650, active: 1 }]));
+    assert.deepEqual((({ status, owing }) => ({ status, owing }))(await fetchJobPayments('j', 'tok')), { status: 'part', owing: 3850 });
+    global.fetch = async (url) => (/\/job\//.test(url) ? answer(200, { total_invoice_amount: 5500 }) : answer(403, { message: 'scope' }));
+    assert.equal((await fetchJobPayments('j', 'tok')).status, 'no_access', 'not allowed to read payments: approve again');
+  } finally { global.fetch = real; }
 });
 
 test('filing a paid email in Outlook: finds Paid (or Inbox / Paid), the supplier’s folder under it (never makes one), marks read, moves', async () => {

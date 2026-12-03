@@ -48,7 +48,7 @@ function safeName(name) {
 }
 
 function createApp({ config, repo, processor, fetchJobImpl = fetchJob, fetchActiveJobsImpl = fetchActiveJobs, oauth = sm8,
-  findJobByNumberImpl = sm8.findJobByNumber, diaryApi = sm8, outlookApi = outlook.graphApi, checker = null, imapClient = mailbox.makeClient, mailFiler = mailfile }) {
+  findJobByNumberImpl = sm8.findJobByNumber, diaryApi = sm8, outlookApi = outlook.graphApi, checker = null, imapClient = mailbox.makeClient, mailFiler = mailfile, jobPaymentsImpl = sm8.fetchJobPayments }) {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', true);
@@ -2311,7 +2311,9 @@ window.addEventListener('message', function (e) {
     }
     // Is everything on the statement paid? What's left, and what's overdue (as of today)
     const today = new Date().toLocaleDateString('en-CA', { timeZone: settingsFor(req.account).timezone || 'Australia/Melbourne' });
-    const bills = (c.matched || []).filter((m) => m.type !== 'payment' && m.type !== 'credit' && Number(m.amount) > 0);
+    // the dates asked for (if any): the rest of the statement is shown at the bottom
+    const inRange = (m) => (!c.date_from || !m.date || m.date >= c.date_from) && (!c.date_to || !m.date || m.date <= c.date_to);
+    const bills = (c.matched || []).filter((m) => m.type !== 'payment' && m.type !== 'credit' && Number(m.amount) > 0 && inRange(m));
     const cents = (n) => Math.round(Number(n || 0) * 100);
     const left = bills.filter((m) => m.invoice && !m.invoice.paid).map((m) => {
       const due = m.invoice.due_date;
@@ -2330,6 +2332,34 @@ window.addEventListener('message', function (e) {
       today,
     };
     res.json({ ...c, file_path: undefined, jobs, payStatus, server_now: new Date().toISOString() });
+  });
+  // Have the customers paid us for the jobs on this statement? (from ServiceM8: what each job was invoiced and what was paid)
+  const clientPayCache = new Map(); // job → { at, value }
+  api.get('/checks/:id/clients', async (req, res) => {
+    const c = repo.getCheck(req.account, req.params.id);
+    if (!c) return res.status(404).json({ error: 'Not found' });
+    const inRange = (m) => (!c.date_from || !m.date || m.date >= c.date_from) && (!c.date_to || !m.date || m.date <= c.date_to);
+    const nums = [...new Set((c.matched || []).filter(inRange).flatMap((m) => (m.jobs || []).filter((j) => !j.suggested).map((j) => String(j.job_number))))].slice(0, 40);
+    const token = await accessTokenFor(req.account, eventTokens.get(req.account ?? null)).catch(() => null);
+    const jobs = [];
+    let noAccess = !token;
+    for (const n of nums) {
+      const uuid = repo.findJobByNumber(req.account, n);
+      const job = uuid && repo.getJob(uuid);
+      if (!job) { jobs.push({ job_number: n, status: 'unknown' }); continue; }
+      const hit = clientPayCache.get(job.job_uuid);
+      let v = hit && Date.now() - hit.at < 10 * 60 * 1000 ? hit.value : null;
+      if (!v && token) {
+        try { v = await jobPaymentsImpl(job.job_uuid, token); if (v.status !== 'no_access') clientPayCache.set(job.job_uuid, { at: Date.now(), value: v }); }
+        catch (e) { v = { status: 'unknown', note: String(e.message).slice(0, 120) }; }
+      }
+      if (!v || v.status === 'no_access') { noAccess = true; v = { status: 'unknown' }; }
+      jobs.push({ job_number: n, job_uuid: job.job_uuid, client: job.client_name || job.job_title || null, ...v });
+    }
+    const owing = jobs.filter((j) => j.status === 'part' || j.status === 'unpaid');
+    res.json({ jobs, owing_total: Math.round(owing.reduce((s, j) => s + (j.owing || 0), 0) * 100) / 100, owing_count: owing.length,
+      all_paid: jobs.length > 0 && jobs.every((j) => j.status === 'paid'), no_access: noAccess && jobs.some((j) => j.status === 'unknown'),
+      approve_url: `${config.publicUrl}/servicem8/activate` });
   });
   api.get('/checks/:id/file', (req, res) => {
     const c = repo.getCheck(req.account, req.params.id);
