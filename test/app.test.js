@@ -2247,6 +2247,34 @@ test('one invoice for two jobs: spotted, split from the Inbox (lines, shared del
   assert.ok((await json(t, '/inbox')).invoices.some((i) => i.id === inv.id));
 });
 
+test('statement report: all paid, or what’s left and what’s overdue (live from Job Costs)', async () => {
+  JOBS['st-job'] = { jobNumber: '209300', jobTitle: '20 Statement St' };
+  const t = await openCard('st-job', 'acc-st');
+  const bill = (n, total, due, paid) => {
+    const inv = repo.createInvoice({ accountUUID: 'acc-st', source: 'upload' });
+    repo.saveExtraction(inv.id, { supplier_name: 'Gliderol', invoice_number: n, invoice_date: '2026-10-01', due_date: due, total, tax: Math.round(total / 11 * 100) / 100, subtotal: total, items: [{ description: 'x', line_total: total }] });
+    repo.assignWhole(inv.id, 'st-job', {}); if (paid) repo.setInvoicePaid(inv.id, true); return inv;
+  };
+  const a = bill('S1', 1100, '2026-10-31', true); const b = bill('S2', 550, '2020-01-10', false); const c2 = bill('S3', 220, '2099-12-31', false);
+  const inv = (x) => ({ id: x.id, supplier: 'Gliderol', invoice_number: x.invoice_number, total: x.total, paid: false });
+  const chk = repo.createCheck('acc-st', { fileName: 's.pdf', filePath: 'x', mimeType: 'application/pdf' });
+  repo.updateCheck(chk.id, { status: 'done', supplier: 'Gliderol', statement: { total_due: 770, lines: [] }, matched: [
+    { reference: 'S1', amount: 1100, type: 'invoice', invoice: inv(a), jobs: [{ job_number: '209300' }] },
+    { reference: 'S2', amount: 550, type: 'invoice', invoice: inv(b), jobs: [{ job_number: '209300' }] },
+    { reference: 'S3', amount: 220, type: 'invoice', invoice: inv(c2), jobs: [{ job_number: '209300' }] },
+    { reference: 'S4', amount: 99, type: 'invoice', invoice: null, jobs: [] },
+    { reference: 'PAYMENT', amount: -1100, type: 'payment', invoice: null, jobs: [] }] });
+  let ps = (await json(t, `/checks/${chk.id}`)).payStatus;
+  assert.deepEqual([ps.invoices, ps.paid.count, ps.paid.amount, ps.unpaid_total], [4, 1, 1100, 770]);
+  assert.deepEqual(ps.unpaid.map((x) => [x.reference, x.overdue_days > 0]), [['S2', true], ['S3', false]], 'overdue first');
+  assert.deepEqual([ps.overdue.count, ps.overdue.amount], [1, 550]);
+  assert.deepEqual([ps.not_in_job_costs.count, ps.not_in_job_costs.amount, ps.not_in_job_costs.references], [1, 99, ['S4']]);
+  // paid since the check ran: it shows as paid now
+  repo.setInvoicePaid(b.id, true); repo.setInvoicePaid(c2.id, true);
+  ps = (await json(t, `/checks/${chk.id}`)).payStatus;
+  assert.deepEqual([ps.unpaid.length, ps.paid.count, ps.paid.amount], [0, 3, 1870]);
+});
+
 test('filing a paid email in Outlook: finds Paid (or Inbox / Paid), the supplier’s folder under it (never makes one), marks read, moves', async () => {
   const { fileInOutlook, sameName } = require('../src/mailfile');
   const calls = [];

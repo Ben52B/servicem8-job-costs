@@ -2305,8 +2305,31 @@ window.addEventListener('message', function (e) {
     // a pattern the check suggested as a rule: already saved?
     if (c.result && c.result.suggested_rule) c.result.rule_saved = repo.listRules(req.account).some((r) => r.text === c.result.suggested_rule);
     // Paid can change after the check ran: show it as it is now.
-    for (const m of c.matched || []) if (m.invoice) m.invoice.paid = repo.itemsOf(m.invoice.id).every((x) => x.paid) && repo.itemsOf(m.invoice.id).length > 0;
-    res.json({ ...c, file_path: undefined, jobs, server_now: new Date().toISOString() });
+    for (const m of c.matched || []) if (m.invoice) {
+      m.invoice.paid = repo.itemsOf(m.invoice.id).every((x) => x.paid) && repo.itemsOf(m.invoice.id).length > 0;
+      m.invoice.due_date = (repo.getInvoice(m.invoice.id) || {}).due_date || null;
+    }
+    // Is everything on the statement paid? What's left, and what's overdue (as of today)
+    const today = new Date().toLocaleDateString('en-CA', { timeZone: settingsFor(req.account).timezone || 'Australia/Melbourne' });
+    const bills = (c.matched || []).filter((m) => m.type !== 'payment' && m.type !== 'credit' && Number(m.amount) > 0);
+    const cents = (n) => Math.round(Number(n || 0) * 100);
+    const left = bills.filter((m) => m.invoice && !m.invoice.paid).map((m) => {
+      const due = m.invoice.due_date;
+      const days = due && due < today ? Math.round((Date.parse(today) - Date.parse(due)) / 864e5) : 0;
+      return { reference: m.reference, amount: Number(m.amount), due_date: due, overdue_days: days, invoice_id: m.invoice.id, jobs: (m.jobs || []).map((j) => j.job_number) };
+    }).sort((a, b) => b.overdue_days - a.overdue_days || String(a.due_date || '9').localeCompare(String(b.due_date || '9')));
+    const missing = bills.filter((m) => !m.invoice);
+    const sum = (arr) => arr.reduce((t, x) => t + cents(x.amount), 0) / 100;
+    const payStatus = {
+      invoices: bills.length,
+      paid: { count: bills.filter((m) => m.invoice && m.invoice.paid).length, amount: sum(bills.filter((m) => m.invoice && m.invoice.paid)) },
+      unpaid: left, unpaid_total: sum(left),
+      overdue: { count: left.filter((x) => x.overdue_days > 0).length, amount: sum(left.filter((x) => x.overdue_days > 0)) },
+      not_in_job_costs: { count: missing.length, amount: sum(missing), references: missing.map((m) => m.reference) },
+      statement_total_due: c.statement && c.statement.total_due != null ? Number(c.statement.total_due) : null,
+      today,
+    };
+    res.json({ ...c, file_path: undefined, jobs, payStatus, server_now: new Date().toISOString() });
   });
   api.get('/checks/:id/file', (req, res) => {
     const c = repo.getCheck(req.account, req.params.id);

@@ -60,6 +60,7 @@
   .rule .txt { white-space: pre-wrap; cursor: text; }
   .lnk { background: none; border: 0; padding: 0 1px; color: var(--brand-dark); text-decoration: underline; cursor: pointer; font: inherit; font-weight: 700; box-shadow: none; }
   table.t { width: 100%; border-collapse: collapse; }
+  table.t th.num, table.t td.num { text-align: right; }
   /* past checks: across the page under both boxes; dates and amounts on one line; scrolls inside its box on a phone */
   .panel.past { margin-top: 14px; } .tscroll { overflow-x: auto; }
   .past table.t td:nth-child(1), .past table.t td:nth-child(3), .past table.t td:nth-child(4), .past table.t td:nth-child(5), .past table.t td:nth-child(6) { white-space: nowrap; }
@@ -156,13 +157,31 @@ function linkify(text) {
 async function openJob(num, invoiceId) {
   const uuid = check.jobs[num];
   if (!uuid) return toast(`Job ${num} isn't in Job Costs yet`);
+  // a new window, opened straight away (before waiting for the server) so the browser allows it; the report stays open here
+  const w = window.open('about:blank', '_blank');
   const r = await api(`/jobs/${encodeURIComponent(uuid)}/open`);
-  location.href = `/card?t=${encodeURIComponent(r.token)}${invoiceId ? '&inv=' + invoiceId : ''}&back=check:${check.id}`;
+  const url = `/card?t=${encodeURIComponent(r.token)}${invoiceId ? '&inv=' + invoiceId : ''}`;
+  if (w) w.location.href = url; else location.href = url + `&back=check:${check.id}`; // no new windows (e.g. the iPhone app): this one
+}
+// Paid or not: everything on the statement paid, or what's left and what's overdue (as of today, from Job Costs)
+function payBox(ps) {
+  if (!ps || !ps.invoices) return '';
+  const days = (n) => `${n} day${n === 1 ? '' : 's'}`;
+  const miss = ps.not_in_job_costs.count ? `<div style="margin-top:6px">${ps.not_in_job_costs.count} invoice${ps.not_in_job_costs.count === 1 ? '' : 's'} on the statement (${money(ps.not_in_job_costs.amount)}) ${ps.not_in_job_costs.count === 1 ? 'isn\u2019t' : 'aren\u2019t'} in Job Costs, so ${ps.not_in_job_costs.count === 1 ? 'its' : 'their'} payment can\u2019t be checked: ${ps.not_in_job_costs.references.map((r) => esc(r)).join(', ')}.</div>` : '';
+  if (!ps.unpaid.length) {
+    const owes = ps.statement_total_due != null && ps.statement_total_due > 0.005;
+    return `<div class="money ${miss || owes ? '' : 'ok'}" style="${miss || owes ? 'background:#fef3c7;border-color:#fde68a' : ''}">✅ <b>All ${ps.paid.count} invoice${ps.paid.count === 1 ? '' : 's'} on this statement found in Job Costs ${ps.paid.count === 1 ? 'is' : 'are'} paid</b> (${money(ps.paid.amount)}).
+      ${owes ? `<div style="margin-top:6px">The statement still says <b>${money(ps.statement_total_due)}</b> is owed – a payment they haven\u2019t received yet, or something not in Job Costs.</div>` : ''}${miss}</div>`;
+  }
+  return `<div class="money bad"><b>💰 ${money(ps.unpaid_total)} still to pay on this statement – ${ps.unpaid.length} invoice${ps.unpaid.length === 1 ? '' : 's'}</b>${ps.overdue.count ? ` · <b>⚠ ${money(ps.overdue.amount)} overdue</b> (${ps.overdue.count})` : ''}
+    <span class="muted"> · ${ps.paid.count} paid (${money(ps.paid.amount)})</span>
+    <ul>${ps.unpaid.map((x) => `<li><button class="lnk" data-ref="${esc(x.reference)}">${esc(x.reference)}</button> · <b>${money(x.amount)}</b>${x.jobs.length ? ' · job ' + x.jobs.map((j) => `<button class="lnk" data-job="${esc(j)}" data-inv="${x.invoice_id}">#${esc(j)}</button>`).join(', ') : ''} ·
+      ${x.overdue_days > 0 ? `<b style="color:var(--bad)">OVERDUE ${days(x.overdue_days)}</b> (due ${esc(fmtDate(x.due_date))})` : x.due_date ? `due ${esc(fmtDate(x.due_date))}` : '<span class="muted">no due date</span>'}</li>`).join('')}</ul>${miss}</div>`;
 }
 async function openRef(ref) {
   const m = (check.matched || []).find((x) => x.reference.toLowerCase() === String(ref).toLowerCase());
   if (!m || !m.invoice) return toast(`${ref} isn't in Job Costs – upload it in the Inbox`);
-  if (m.jobs.length) return openJob(m.jobs[0].job_number, m.invoice.id);
+  if (m.jobs.length) return openJob(m.jobs[0].job_number, m.invoice.id); // a new window
   window.open(`/viewer.html?id=${m.invoice.id}&t=${T}&name=${encodeURIComponent(ref)}`, '_blank');
 }
 
@@ -297,7 +316,7 @@ function renderCheck() {
       : `<div class="money ok">✓ Money check: ${head}. Every amount matches its invoice in Job Costs${(rc.not_in_job_costs || []).length ? ` (${rc.not_in_job_costs.length} not in Job Costs yet)` : ''}.</div>`;
     if (rc.rest) moneyBar += restOfStatement(rc, c);
   }
-  $('#content').innerHTML = back + title + moneyBar + `
+  $('#content').innerHTML = back + title + moneyBar + payBox(c.payStatus) + `
     <div class="bottom">${linkify(r.summary || '')}</div>
     <div class="kpis"><div class="kpi"><span class="muted">Invoices</span><b>${rows.length}</b></div><div class="kpi"><span class="muted">Total inc GST</span><b>${money(total)}</b></div>
       <div class="kpi"><span class="muted">✓ OK</span><b>${count('ok')}</b></div><div class="kpi"><span class="muted">Check</span><b>${count('check')}</b></div>
@@ -305,7 +324,7 @@ function renderCheck() {
     ${r.actions && r.actions.length ? `<div class="panel"><h2>Before you pay</h2><ol class="actions">${r.actions.map((a) => `<li>${linkify(a)}</li>`).join('')}</ol></div>` : ''}
     ${r.price_list_notes ? `<div class="panel"><h2>Price list</h2><div>${linkify(r.price_list_notes)}</div>${r.suggested_rule ? suggestRule(r.suggested_rule, c.supplier) : ''}</div>`
       : r.suggested_rule ? `<div class="panel">${suggestRule(r.suggested_rule, c.supplier)}</div>` : ''}
-    <div class="panel"><h2>Each invoice <span class="muted" style="font-weight:600;font-size:12px">click a row for the details · invoice and job numbers open the job</span></h2>
+    <div class="panel"><h2>Each invoice <span class="muted" style="font-weight:600;font-size:12px">click a row for the details · invoice and job numbers open the job in a new window</span></h2>
       <table class="t"><thead><tr><th>Invoice</th><th>Date</th><th class="num">Inc GST</th><th>Job</th><th>Result</th><th>What we found</th></tr></thead><tbody>${table}</tbody></table>
       <div class="row" style="margin-top:12px">${okUnpaid.length ? `<button class="primary" data-pay="ok">✓ Mark the ${okUnpaid.length} OK invoice${okUnpaid.length === 1 ? '' : 's'} as paid</button>` : ''}
         ${allUnpaid.length ? `<button data-pay="all">Mark all ${allUnpaid.length} as paid</button>` : '<span class="muted">All invoices found in Job Costs are paid.</span>'}</div></div>`;
