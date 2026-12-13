@@ -145,7 +145,7 @@ function render() {
   } else {
     const over = t.margin < 0;
     hero = `<div class="hero ${over ? 'over' : ''}"><div class="l">${over ? 'Over the quote by' : 'Profit so far'}</div>
-      <div class="v">${money0(Math.abs(t.margin))}</div><div class="s">${t.marginPct}% margin · quoted ${money0(t.quote)} ex GST</div></div>`;
+      <div class="v">${money0(Math.abs(t.margin))}</div><div class="s">${t.marginPct}% margin · quoted ${money0(t.quote)} ex GST</div>${t.gstUnsure ? `<div class="s" style="opacity:1;margin-top:4px">⚠ ${t.gstUnsure === 1 ? '1 bill has' : t.gstUnsure + ' bills have'} no GST taken off – profit may be too low. Fix it in the full view.</div>` : ''}</div>`;
   }
   const clean = {};
   for (const inv of d.invoices) if (inv.status === 'ready' && !inv.duplicate_of) for (const it of inv.items) clean[it.category] = (clean[it.category] || 0) + it.cost;

@@ -409,6 +409,8 @@ function migrateColumns(db) {
   // the job / PO / site a line is for, when the invoice says (for invoices covering several jobs)
   if (!db.prepare('PRAGMA table_info(items)').all().some((x) => x.name === 'job_ref')) db.exec('ALTER TABLE items ADD COLUMN job_ref TEXT');
   // a statement's total as read when it arrived (shown in Past checks before the check has run)
+  // 1 = someone said this bill really has no GST (so don't ask "does it include GST?" again)
+  if (!cols(db, 'invoices').includes('gst_ok')) db.exec('ALTER TABLE invoices ADD COLUMN gst_ok INTEGER NOT NULL DEFAULT 0');
   if (!db.prepare('PRAGMA table_info(statement_checks)').all().some((x) => x.name === 'arrived_total')) db.exec('ALTER TABLE statement_checks ADD COLUMN arrived_total REAL');
   // brought in on purpose (ticked in "Import from Outlook"): never dropped quietly, always left in the Inbox to approve
   if (!db.prepare('PRAGMA table_info(invoices)').all().some((x) => x.name === 'chosen')) db.exec('ALTER TABLE invoices ADD COLUMN chosen INTEGER NOT NULL DEFAULT 0');
@@ -1112,7 +1114,7 @@ function createRepo(db, dataDir) {
       const old = repo.getInvoice(id);
       const t = total == null ? old.total : round2(total);
       let tax = old.tax;
-      if (gst === 'none') tax = 0;
+      if (gst === 'none') { tax = 0; db.prepare('UPDATE invoices SET gst_ok = 1 WHERE id = ?').run(id); }
       else if (gst === 'incl') tax = t == null ? null : round2(t / 11);
       else if (total != null && old.tax != null) tax = old.total ? round2(old.tax * (t / old.total)) : round2(t / 11);
       db.prepare(`UPDATE invoices SET supplier = COALESCE(?, supplier), invoice_number = COALESCE(?, invoice_number),
@@ -1533,9 +1535,12 @@ function createRepo(db, dataDir) {
           // Paid is about the supplier's bill, so it looks at every line of the invoice.
           payment_state: !all.length ? 'unpaid' : all.every((l) => l.paid) ? 'paid' : all.some((l) => l.paid) ? 'part' : 'unpaid',
           duplicate_of: duplicateOf, twin,
+          // No GST found on a bill with money on it: the job counts the whole total, so ask if it really has none.
+          gst_unsure: inv.status === 'ready' && !inv.gst_ok && !(Number(inv.tax) > 0) && Number(inv.total) > 0 && lines.length > 0,
         };
       });
 
+      totals.gstUnsure = outInvoices.filter((i) => i.gst_unsure && !i.duplicate_of).length;
       totals.total = round2(totals.total);
       totals.paid = round2(totals.paid);
       totals.tax = round2(totals.tax);

@@ -1650,6 +1650,7 @@ window.addEventListener('message', function (e) {
       notes: 'Added by hand – no invoice file.', items: lines,
     });
     repo.setInvoiceCategory(inv.id, c.category);
+    if (gstMode === 'none') repo.db.prepare('UPDATE invoices SET gst_ok = 1 WHERE id = ?').run(inv.id); // chosen on purpose
     repo.assignWhole(inv.id, req.job.job_uuid, { category: c.category, ...(mk.skip ? {} : { mistake_reason: mk.reason }) });
     if (b.paid === true) repo.setInvoicePaid(inv.id, true);
     res.status(201).json({ id: inv.id });

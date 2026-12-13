@@ -433,6 +433,35 @@ test('typed-in costs: the total includes GST, is ex GST, or has none; editing th
   assert.equal((await api(t, `/invoices/${hire}`, { method: 'PATCH', json: { gst: 'half' } })).status, 400);
 });
 
+test('a bill with no GST on it is flagged on the job, and "It includes GST" puts the profit right (job 208495: $280 ex GST, $200 bill incl GST)', async () => {
+  const t = await openCard('job-gst-unsure');
+  repo.setQuote('job-gst-unsure', 280);
+  const { id } = await (await post(t, '/invoices/manual', { supplier: 'Parts Co', total: 200 })).json();
+  // as if the reader found no GST on it
+  repo.db.prepare('UPDATE invoices SET tax = NULL, subtotal = NULL WHERE id = ?').run(id);
+  repo.reallocate(id);
+  let s = await summary(t);
+  let i = s.invoices.find((x) => x.id === id);
+  assert.equal(i.job_total, 200);
+  assert.equal(i.gst_unsure, true);
+  assert.equal(s.totals.gstUnsure, 1);
+  assert.equal(s.totals.margin, 80, '280 - 200: the wrong profit the warning is about');
+  // "It includes GST": GST $18.18, the job $181.82, profit $98.18
+  await api(t, `/invoices/${id}`, { method: 'PATCH', json: { gst: 'incl' } });
+  s = await summary(t);
+  i = s.invoices.find((x) => x.id === id);
+  assert.deepEqual([i.tax, i.job_total, i.gst_unsure], [18.18, 181.82, false]);
+  assert.equal(s.totals.margin, 98.18);
+  assert.equal(s.totals.gstUnsure, 0);
+  // "Right, no GST": counts $200 and stops asking
+  await api(t, `/invoices/${id}`, { method: 'PATCH', json: { gst: 'none' } });
+  s = await summary(t);
+  assert.deepEqual([s.totals.total, s.totals.margin, s.totals.gstUnsure], [200, 80, 0]);
+  // typed in as "no GST" on purpose: not flagged
+  const { id: hire } = await (await post(t, '/invoices/manual', { supplier: 'Hire guy', total: 50, gst: 'none' })).json();
+  assert.equal((await summary(t)).invoices.find((x) => x.id === hire).gst_unsure, false);
+});
+
 test('quoted price comes from ServiceM8 and can be overridden', async () => {
   const t = await openCard('job-quote');
   assert.equal((await summary(t)).totals.quote, 5000);

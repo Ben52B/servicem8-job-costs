@@ -499,7 +499,7 @@ function renderKpis() {
     const src = state.data.job.quote_source === 'manual' ? 'typed in' : 'from ServiceM8';
     hero = `<div class="kpi hero ${over ? 'over' : ''}"><div class="l">${over ? 'Over the quote by' : 'Profit so far'}</div>
       <div class="v">${money0(Math.abs(t.margin))}</div>
-      <div class="s">${t.marginPct}% margin · quoted ${money0(t.quote)} <button class="link small" data-edit-quote title="Quoted price ${src}">edit</button></div></div>`;
+      <div class="s">${t.marginPct}% margin · quoted ${money0(t.quote)} ex GST <button class="link small" data-edit-quote title="Quoted price ${src}">edit</button></div>${t.gstUnsure ? `<div class="s" style="margin-top:6px;font-size:11.5px">⚠ ${t.gstUnsure === 1 ? '1 bill has' : t.gstUnsure + ' bills have'} no GST taken off, so the profit may be too low. Look for "No GST?" below.</div>` : ''}</div>`;
   }
   const lost = hasQuote && t.quote ? Math.round(t.mistakes / t.quote * 1000) / 10 : null;
   if (state.data.sm8Note && (state.data.job.quote_source !== 'manual' || /part of job/.test(state.data.sm8Note))) hero = hero.replace(/<\/div>$/, `<div class="s" style="margin-top:6px;font-size:11.5px">⚠ ${esc(state.data.sm8Note)}</div></div>`);
@@ -614,7 +614,7 @@ function renderList() {
     const meta = [inv.invoice_number ? '#' + inv.invoice_number : '', when].filter(Boolean).join(' · ') || SOURCE_LABEL[inv.source] || '';
     return `<div class="inv ${inv.id === state.selected ? 'sel' : ''}" data-select="${inv.id}">
       <div class="r1"><span class="who">${ready && inv.items.length ? `<input type="checkbox" data-list-paid="${inv.id}" title="Paid" ${inv.payment_state === 'paid' ? 'checked' : ''}>` : ''}<b>${esc(ready ? (inv.supplier || 'Unknown supplier') : (inv.file_name || 'Invoice'))}</b></span><b class="num">${ready ? money(inv.job_total) : ''}</b></div>
-      <div class="r2"><span class="meta">${esc(meta)}</span><span class="chips">${state.data.stock && inv.status === 'ready' ? `<span class="chip c-stock">${money0(inv.left)} left</span>` : ''}${inv.from_stock ? '<span class="chip c-stock">Shared</span>' : ''}${inv.in_diary ? '<span class="chip c-materials" title="Also in the ServiceM8 job diary">📎 Diary</span>' : ''}${inv.mistake_state && inv.mistake_state !== 'none' ? '<span class="chip c-mk">⚠</span>' : ''}${inv.check_flag ? `<span class="chip c-err" title="Flagged by the statement check">🔎 ${inv.check_flag.verdict === 'problem' ? '⚠' : 'Check'}</span>` : ''}${ready && !state.data.stock ? dueChip(inv.due_date, inv.payment_state !== 'paid') : ''}${statusChip(inv)}${ready && !state.data.stock && !inv.from_stock && inv.payment_state !== 'paid' && Number(inv.total) > 0 ? `<button class="row-pay" data-pay="${inv.id}" title="Pay this invoice">💳 Pay</button>` : ''}</span></div>
+      <div class="r2"><span class="meta">${esc(meta)}</span><span class="chips">${state.data.stock && inv.status === 'ready' ? `<span class="chip c-stock">${money0(inv.left)} left</span>` : ''}${inv.from_stock ? '<span class="chip c-stock">Shared</span>' : ''}${inv.in_diary ? '<span class="chip c-materials" title="Also in the ServiceM8 job diary">📎 Diary</span>' : ''}${inv.mistake_state && inv.mistake_state !== 'none' ? '<span class="chip c-mk">⚠</span>' : ''}${inv.gst_unsure && !inv.duplicate_of ? '<span class="chip c-err" title="No GST on this bill – the job counts the whole total. Open it to fix.">No GST?</span>' : ''}${inv.check_flag ? `<span class="chip c-err" title="Flagged by the statement check">🔎 ${inv.check_flag.verdict === 'problem' ? '⚠' : 'Check'}</span>` : ''}${ready && !state.data.stock ? dueChip(inv.due_date, inv.payment_state !== 'paid') : ''}${statusChip(inv)}${ready && !state.data.stock && !inv.from_stock && inv.payment_state !== 'paid' && Number(inv.total) > 0 ? `<button class="row-pay" data-pay="${inv.id}" title="Pay this invoice">💳 Pay</button>` : ''}</span></div>
     </div>`;
   }).join('') : '<div class="card empty">No costs yet.<br>Click <b>＋ Add costs</b> to start.</div>';
   // the breakdown goes right under the chosen invoice (hidden when none is chosen)
@@ -746,8 +746,13 @@ function renderDetailInner() {
         <td class="num"><b>${money(it.cost)}</b></td></tr>`;
     }
     h += '</tbody></table>';
-    h += `<div class="d-total">${Number(inv.tax) === 0 ? `No GST · Invoice total ${money(inv.total)} · <b>This job ${money(inv.job_total)}</b>`
+    h += `<div class="d-total">${!(Number(inv.tax) > 0) ? `No GST · Invoice total ${money(inv.total)} · <b>This job ${money(inv.job_total)}</b>`
       : `${inv.tax != null ? 'Invoice GST ' + money(inv.tax) + ' · ' : ''}Invoice total ${money(inv.total)} incl. GST · <b>This job ${money(inv.job_total)} ex GST</b>`}</div>`;
+  }
+  if (inv.gst_unsure && !inv.duplicate_of) {
+    const t = Number(inv.total);
+    h += `<div class="note">⚠ <b>No GST on this bill.</b> The job counts the whole ${money(t)} as cost. If the ${money(t)} includes GST, the cost is ${money(Math.round((t - t / 11) * 100) / 100)} and the profit goes up.
+      <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap"><button class="primary small" data-gst-fix="${inv.id}" data-gst="incl">It includes GST</button><button class="small" data-gst-fix="${inv.id}" data-gst="none">Right, no GST</button></div></div>`;
   }
   if (inv.other_lines.length) {
     h += `<div class="others"><b>Other lines on this invoice</b>${inv.other_lines.map((o) => `<div class="o"><div>${esc(o.description)} <span class="muted">${money(o.line_cost)}</span>${traceChips(o.trace)}</div>
@@ -1084,6 +1089,7 @@ document.addEventListener('click', async (e) => {
       try { await navigator.clipboard.writeText(text); } catch { const r = document.createRange(); r.selectNodeContents($('#inbox')); getSelection().removeAllRanges(); getSelection().addRange(r); document.execCommand('copy'); }
       return toast('Email address copied');
     }
+    if (ds.gstFix) { await patch(`/invoices/${ds.gstFix}`, { gst: ds.gst }); toast(ds.gst === 'incl' ? 'GST taken off – profit updated' : 'OK, no GST on this one'); return load(); }
     if (ds.editQuote !== undefined) { state.editQuote = true; renderKpis(); return $('#quoteInput')?.focus(); }
     if (ds.cancelQuote !== undefined) { state.editQuote = false; return renderKpis(); }
     if (ds.saveQuote !== undefined) return saveQuote();
