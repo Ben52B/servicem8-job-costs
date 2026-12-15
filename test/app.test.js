@@ -263,7 +263,7 @@ test('one email address: invoices land in the inbox with a suggested job; one cl
   const c = await openCard('job-c');
   await email(c, { subject: 'Invoice', file: 'site-addr.pdf' });
   assert.equal(latestInvoice().suggested_job_uuid, 'job-c');
-  assert.match(latestInvoice().suggestion_reason, /Site address/);
+  assert.match(latestInvoice().suggestion_reason, /site address/);
 
   // A job synced from ServiceM8 that was never opened in Job Costs can be suggested too
   await email(a, { subject: 'Order for job 208999', file: 'door-x.pdf' });
@@ -460,6 +460,27 @@ test('a bill with no GST on it is flagged on the job, and "It includes GST" puts
   // typed in as "no GST" on purpose: not flagged
   const { id: hire } = await (await post(t, '/invoices/manual', { supplier: 'Hire guy', total: 50, gst: 'none' })).json();
   assert.equal((await summary(t)).invoices.find((x) => x.id === hire).gst_unsure, false);
+});
+
+test('address matching: an address in the PO field finds the job, and a different suburb is not a match', () => {
+  repo.ensureJob({ jobUUID: 'addr-ormonde', accountUUID: 'acc-addr', jobNumber: '208472', jobTitle: '3 Ormonde Road', jobAddress: '3 Ormonde Road\nFerntree Gully VIC 3156', status: 'Work Order' });
+  repo.ensureJob({ jobUUID: 'addr-north', accountUUID: 'acc-addr', jobNumber: '208409', jobTitle: '382 North Road', jobAddress: '382 North Road\nOrmond VIC 3204', status: 'Work Order' });
+  const read = (x) => {
+    const inv = repo.createInvoice({ accountUUID: 'acc-addr', source: 'upload' });
+    repo.saveExtraction(inv.id, { supplier_name: 'Doors Co', invoice_number: 'INV-' + inv.id, total: 110, tax: 10, subtotal: 100, items: [{ description: 'Panel', line_total: 110 }], ...x });
+    repo.suggestJob(inv.id);
+    return repo.getInvoice(inv.id);
+  };
+  // the site address written in the "Purchase order no" box
+  let i = read({ references: ['382 North Road, Ormond'] });
+  assert.equal(i.suggested_job_uuid, 'addr-north');
+  assert.match(i.suggestion_reason, /382 North Road, Ormond.*Ormond VIC 3204/);
+  // same number and street but another suburb: not that job
+  i = read({ site_address: '3 Ormonde Rd, Ormond VIC 3204' });
+  assert.equal(i.suggested_job_uuid, null);
+  // the right suburb, or no suburb shown: a match
+  assert.equal(read({ site_address: '3 Ormonde Rd, Ferntree Gully' }).suggested_job_uuid, 'addr-ormonde');
+  assert.equal(read({ site_address: '3 Ormonde Road' }).suggested_job_uuid, 'addr-ormonde');
 });
 
 test('quoted price comes from ServiceM8 and can be overridden', async () => {

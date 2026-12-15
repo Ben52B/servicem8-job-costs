@@ -251,6 +251,36 @@ function addressKey(text) {
   return m ? { number: m[1], street: m[2] } : null;
 }
 
+const STREET_WORDS = new Set(('road rd street st avenue ave av drive dr court ct crescent cres cr place pl parade pde highway hwy lane ln way grove gr '
+  + 'close cl terrace tce boulevard blvd bvd circuit cct square sq esplanade esp walk track rise mews row vic victoria nsw qld sa wa tas act nt australia').split(' '));
+
+/**
+ * Every "number street" in a piece of text, with what follows it (usually the suburb):
+ * "382 North Road, Ormond VIC 3204" -> [{ number: '382', street: 'north', rest: 'ormond', text: '382 North Road, Ormond VIC 3204' }]
+ */
+function addressKeys(text) {
+  const raw = String(text || '');
+  const lower = raw.toLowerCase();
+  const out = [];
+  const re = /(\d+[a-z]?)\s*[,/-]?\s+([a-z]{3,})/g;
+  let m;
+  while ((m = re.exec(lower))) {
+    // the words after the street name, up to the next "|" (another reference): drop street types, state and postcode
+    const tail = lower.slice(m.index + m[0].length).split('|')[0];
+    const rest = tail.replace(/[^a-z ]+/g, ' ').split(/\s+/).filter((w) => w && !STREET_WORDS.has(w)).join(' ');
+    out.push({ number: m[1], street: m[2], rest, text: raw.slice(m.index, m.index + m[0].length + tail.length).replace(/\s+/g, ' ').trim().replace(/[,;]$/, '') });
+  }
+  return out;
+}
+
+/** The suburb from a ServiceM8 job address ("3 Ormonde Road\nFerntree Gully VIC 3156" -> "ferntree gully"), or null. */
+function jobSuburb(address) {
+  const lines = String(address || '').split(/\n|,/).map((l) => l.trim()).filter(Boolean);
+  if (lines.length < 2) return null;
+  const sub = lines[1].toLowerCase().replace(/[^a-z ]+/g, ' ').split(/\s+/).filter((w) => w && !STREET_WORDS.has(w)).join(' ');
+  return sub || null;
+}
+
 function openDb(dataDir) {
   fs.mkdirSync(dataDir, { recursive: true });
   fs.mkdirSync(path.join(dataDir, 'files'), { recursive: true });
@@ -324,6 +354,8 @@ function migrateColumns(db) {
   // 'servicem8' = taken from the job in ServiceM8, 'manual' = typed in on the card (never overwritten)
   if (!jobCols.includes('quote_source')) db.exec('ALTER TABLE jobs ADD COLUMN quote_source TEXT');
   if (!jobCols.includes('sm8_status')) db.exec('ALTER TABLE jobs ADD COLUMN sm8_status TEXT');
+  // the full site address from ServiceM8 (street, suburb, state, postcode) – for matching invoices by address
+  if (!jobCols.includes('job_address')) db.exec('ALTER TABLE jobs ADD COLUMN job_address TEXT');
   if (!jobCols.includes('client_name')) db.exec('ALTER TABLE jobs ADD COLUMN client_name TEXT');
   if (!jobCols.includes('category_name')) db.exec('ALTER TABLE jobs ADD COLUMN category_name TEXT');
   if (!jobCols.includes('sm8_lines')) db.exec('ALTER TABLE jobs ADD COLUMN sm8_lines TEXT'); // the job's line items in ServiceM8 (JSON)
@@ -472,7 +504,7 @@ function createRepo(db, dataDir) {
     // ---------- jobs & accounts ----------
 
     ensureJob({ jobUUID, accountUUID = null, jobNumber = null, jobTitle = null, quoteAmount = null, status = null,
-      clientName = null, categoryName = null, stockAuto = undefined, lines = undefined, description = undefined }) {
+      clientName = null, categoryName = null, stockAuto = undefined, lines = undefined, description = undefined, jobAddress = undefined }) {
       const job = db.prepare('SELECT * FROM jobs WHERE job_uuid = ?').get(jobUUID);
       if (!job) {
         for (let attempt = 0; attempt < 5; attempt++) {
@@ -493,6 +525,7 @@ function createRepo(db, dataDir) {
         db.prepare('UPDATE jobs SET client_name = COALESCE(?, client_name), category_name = COALESCE(?, category_name) WHERE job_uuid = ?')
           .run(clientName, categoryName, jobUUID);
       }
+      if (jobAddress) db.prepare('UPDATE jobs SET job_address = ? WHERE job_uuid = ?').run(String(jobAddress).slice(0, 500), jobUUID);
       if (stockAuto !== undefined) db.prepare('UPDATE jobs SET stock_auto = ? WHERE job_uuid = ?').run(stockAuto ? 1 : 0, jobUUID);
       if (Array.isArray(lines)) db.prepare('UPDATE jobs SET sm8_lines = ? WHERE job_uuid = ?').run(JSON.stringify(lines.slice(0, 200)), jobUUID);
       if (description !== undefined && description !== null) db.prepare('UPDATE jobs SET notes = ? WHERE job_uuid = ?').run(String(description).slice(0, 6000), jobUUID);
@@ -1255,7 +1288,19 @@ function createRepo(db, dataDir) {
         ['the file name', inv.file_name],
         ['the email', inv.email_text],
       ];
-      const site = addressKey(inv.site_address);
+      // Addresses printed on the invoice: the site / delivery address, and any written in a reference (e.g. the PO field).
+      const invAddrs = [
+        ...addressKeys(inv.site_address).map((a) => ({ ...a, where: 'site' })),
+        ...parseJson(inv.refs, []).flatMap((r) => addressKeys(r).map((a) => ({ ...a, where: 'ref' }))),
+      ];
+      // Same number and street, and – when both show a suburb – the same suburb ("3 Ormonde Rd, Ferntree Gully" isn't "3 Ormonde Rd, Ormond").
+      const addressMatch = (j) => {
+        const jobAddr = addressKey(j.job_title);
+        if (!jobAddr) return null;
+        const sub = jobSuburb(j.job_address);
+        return invAddrs.find((a) => a.number === jobAddr.number && a.street === jobAddr.street
+          && (!sub || !a.rest || a.rest.includes(sub) || sub.includes(a.rest))) || null;
+      };
       // Customer name: a distinctive word of the job's client (e.g. a surname) printed on the invoice as the
       // customer, site or reference. Words shared by several open jobs (e.g. your own business name) don't count.
       const nameText = ' ' + [inv.customer_name, inv.site_address, parseJson(inv.refs, []).join(' '), inv.email_subject].filter(Boolean).join(' ').toLowerCase().replace(/[^a-z0-9]+/g, ' ') + ' ';
@@ -1278,9 +1323,9 @@ function createRepo(db, dataDir) {
           const re = new RegExp(`(^|[^0-9])${num.replace(/[^0-9a-z]/gi, '')}([^0-9]|$)`, 'i');
           for (const [where, text] of places) if (text && re.test(text)) { best = { score: 3, reason: `Found “${num}” in ${where}` }; break; }
         }
-        const jobAddr = addressKey(j.job_title);
-        if (!best && isOpen(j) && site && jobAddr && site.number === jobAddr.number && site.street === jobAddr.street) {
-          best = { score: 2, reason: `Site address matches ${String(j.job_title).split(',')[0]}` };
+        const addr = !best && isOpen(j) ? addressMatch(j) : null;
+        if (addr) {
+          best = { score: 2, reason: `${addr.where === 'ref' ? 'The reference' : 'The site address'} “${addr.text.slice(0, 80)}” matches the job's address ${String(j.job_address || j.job_title).replace(/\n/g, ', ').slice(0, 80)}` };
         }
         if (!best && isOpen(j) && openJobs.includes(j)) {
           const hit = nameMatch(j);
@@ -2074,4 +2119,4 @@ function createRepo(db, dataDir) {
   return repo;
 }
 
-module.exports = { openDb, allocateCosts, newInboxCode, round2, invoiceCategory, addressKey, mainJobNumber };
+module.exports = { openDb, allocateCosts, newInboxCode, round2, invoiceCategory, addressKey, addressKeys, jobSuburb, mainJobNumber };

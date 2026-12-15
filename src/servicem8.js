@@ -173,6 +173,7 @@ async function readJob(jobUUID, accessToken) {
       ...(await jobNames(job, accessToken)),
       jobNumber: job.generated_job_id ? String(job.generated_job_id) : null,
       jobTitle: (job.job_address || job.job_description || '').split('\n')[0].slice(0, 200) || null,
+      jobAddress: job.job_address || null,
       description: String(job.job_description || '').slice(0, 6000),
       // Badges ("stickers") on the job, by name, e.g. "Paid Supplier"
       badges: await (async () => {
@@ -223,6 +224,7 @@ async function fetchActiveJobs(accessToken) {
       jobUUID: j.uuid,
       jobNumber: j.generated_job_id ? String(j.generated_job_id) : null,
       jobTitle: (j.job_address || j.job_description || '').split('\n')[0].slice(0, 200) || null,
+      jobAddress: j.job_address || null,
       status: j.status,
       ...names[k],
     }));
