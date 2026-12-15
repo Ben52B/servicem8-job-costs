@@ -483,6 +483,41 @@ test('address matching: an address in the PO field finds the job, and a differen
   assert.equal(read({ site_address: '3 Ormonde Road' }).suggested_job_uuid, 'addr-ormonde');
 });
 
+test('price history: one row per item from a supplier\'s invoices, ex GST, with the last change', async () => {
+  const t = await openCard('job-ph');
+  const mk = (x, items) => {
+    const inv = repo.createInvoice({ accountUUID: 'acc-1', source: 'upload' });
+    repo.saveExtraction(inv.id, { supplier_name: 'Door Image Pty Ltd', ...x, items });
+    repo.assignWhole(inv.id, 'job-ph', {});
+    return inv.id;
+  };
+  // lines ex GST: 2 panels at $150 = $300, plus $50 freight; GST $35, total $385
+  mk({ invoice_number: 'DI-1', invoice_date: '2026-03-02', subtotal: 350, tax: 35, total: 385 },
+    [{ description: 'Panel 2400 Surfmist', quantity: 2, unit_price: 150, line_total: 300 }, { description: 'Freight', quantity: 1, line_total: 50 }]);
+  // lines printed incl GST: 1 panel $176 incl = $160 ex
+  mk({ invoice_number: 'DI-2', invoice_date: '2026-09-10', subtotal: 160, tax: 16, total: 176 },
+    [{ description: 'PANEL 2400 - SURFMIST', quantity: 1, unit_price: 176, line_total: 176 }]);
+  // the same invoice read twice counts once
+  mk({ invoice_number: 'DI-0002', invoice_date: '2026-09-10', subtotal: 160, tax: 16, total: 176 },
+    [{ description: 'Panel 2400 Surfmist', quantity: 1, line_total: 176 }]);
+  // another supplier isn't mixed in
+  const other = repo.createInvoice({ accountUUID: 'acc-1', source: 'upload' });
+  repo.saveExtraction(other.id, { supplier_name: 'Gliderol', invoice_number: 'G1', total: 110, tax: 10, subtotal: 100, items: [{ description: 'Panel 2400 Surfmist', line_total: 100 }] });
+
+  const sups = (await json(t, '/price-history')).suppliers;
+  assert.ok(sups.some((x) => x.supplier === 'Door Image Pty Ltd' && x.invoices === 3));
+  const h = await json(t, '/price-history?supplier=' + encodeURIComponent('Door Image'));
+  assert.equal(h.invoices, 2);
+  const panel = h.items.find((i) => /panel/i.test(i.item));
+  assert.equal(h.items.length, 2);
+  assert.deepEqual([panel.times, panel.quantity, panel.last_price, panel.low, panel.high, panel.last_date], [2, 3, 160, 150, 160, '2026-09-10']);
+  assert.deepEqual(panel.change, { from: 150, date: '2026-03-02', pct: 6.7 });
+  assert.equal(panel.spent, 460);
+  assert.deepEqual(panel.buys.map((b) => [b.invoice_number, b.price, b.jobs[0].job_uuid]), [['DI-2', 160, 'job-ph'], ['DI-1', 150, 'job-ph']]);
+  const freight = h.items.find((i) => i.item === 'Freight');
+  assert.deepEqual([freight.times, freight.last_price, freight.change], [1, 50, null]);
+});
+
 test('quoted price comes from ServiceM8 and can be overridden', async () => {
   const t = await openCard('job-quote');
   assert.equal((await summary(t)).totals.quote, 5000);

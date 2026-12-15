@@ -85,11 +85,21 @@
   table.t td { white-space: nowrap; vertical-align: middle; }
   table.t td.file { white-space: normal; max-width: 0; width: 45%; }
   table.t td.file span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* Price history */
+  #history .tscroll { overflow-x: auto; }
+  #history table.t td.iname { white-space: normal; min-width: 220px; }
+  #history tr.main:hover td { background: #f6fbf9; }
+  #history tr.open td { background: #effaf5; }
+  #history .up { color: var(--bad); font-weight: 700; } #history .down { color: var(--brand-dark); font-weight: 700; }
+  #history .buys { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  #history .buys td, #history .buys th { padding: 4px 8px; border-bottom: 1px solid var(--line2); white-space: nowrap; }
+  #history .buys th { color: var(--muted); font-size: 11px; text-align: left; }
 </style>
 </head>
 <body>
 <div class="wrap">
   <header><a class="btn" data-back href="#" onclick="location.href=(BOOT.home?'/home?t=':'/card?t=')+encodeURIComponent(BOOT.token);return false" style="margin-right:4px">← Back to job</a><h1>💲 Prices &amp; rules</h1><span class="muted">Your suppliers' and subcontractors' price lists, and the agreements to apply</span></header>
+  <div id="history" class="panel" style="max-width:1100px"></div>
   <div id="content"><div class="empty"><span class="spin"></span></div></div>
 </div>
 <div class="toast" id="toast"></div>
@@ -217,6 +227,93 @@ document.addEventListener('click', async (e) => {
   } catch (x) { toast(x.message); }
 });
 load();
+</script>
+<script>
+// ---------- Price history: one row per item, from this supplier's invoices ----------
+const H = { suppliers: null, supplier: '', data: null, q: '', open: new Set(), loading: false };
+const m2 = (n) => n == null ? '' : '$' + Number(n).toLocaleString('en-AU', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const invUrl = (b) => (b.mime_type === 'application/pdf'
+  ? `/viewer.html?id=${b.invoice_id}&t=${encodeURIComponent(BOOT.token)}&name=${encodeURIComponent(H.supplier || 'Invoice')}`
+  : `/api/invoices/${b.invoice_id}/file?t=${encodeURIComponent(BOOT.token)}${/^text\//.test(b.mime_type || '') ? '&view=html' : ''}`);
+function hShown() {
+  const words = H.q.toLowerCase().split(/\s+/).filter(Boolean);
+  return (H.data ? H.data.items : []).filter((it) => words.every((w) => it.item.toLowerCase().includes(w)));
+}
+function changeHtml(c) {
+  if (!c) return '<span class="muted">–</span>';
+  const up = c.pct > 0;
+  return `<span class="${up ? 'up' : 'down'}" title="Was ${m2(c.from)} on ${esc(fmtDate(c.date))}">${up ? '↑' : '↓'} ${Math.abs(c.pct)}%</span> <span class="muted" style="font-size:11.5px">since ${esc(fmtDate(c.date))}</span>`;
+}
+function renderHistory() {
+  const box = $('#history');
+  const sups = H.suppliers || [];
+  let h = `<h2>📈 Price history from your invoices</h2>
+    <div class="hint">What each item has cost you, from the supplier invoices Job Costs has read. Prices are per unit, ex GST, as charged (after any line discount). Lines with the same description are one item.</div>
+    <div class="row"><select id="hSup"><option value="">Choose a supplier…</option>${sups.map((x) => `<option value="${esc(x.supplier)}" ${x.supplier === H.supplier ? 'selected' : ''}>${esc(x.supplier)} (${x.invoices} invoice${x.invoices === 1 ? '' : 's'})</option>`).join('')}</select>
+      ${H.data ? `<input type="text" id="hQ" placeholder="Find an item…" value="${esc(H.q)}" style="width:220px"> <button data-h-csv>⬇ Download (CSV)</button>` : ''}</div>`;
+  if (H.loading) h += '<div class="empty"><span class="spin"></span></div>';
+  else if (H.data) {
+    const rows = hShown();
+    if (!H.data.items.length) h += '<div class="hint" style="margin-top:10px">No priced lines on this supplier\'s invoices yet.</div>';
+    else {
+      h += `<div class="hint" style="margin-top:10px">${H.data.items.length} item${H.data.items.length === 1 ? '' : 's'} from ${H.data.invoices} invoice${H.data.invoices === 1 ? '' : 's'}${rows.length !== H.data.items.length ? ` · showing ${rows.length}` : ''}. Click an item to see every time you bought it.</div>
+      <div class="tscroll"><table class="t"><thead><tr><th>Item</th><th class="num">Times</th><th class="num">Last price</th><th class="num">Lowest</th><th class="num">Highest</th><th>Change</th><th>Last bought</th></tr></thead><tbody>`;
+      rows.forEach((it) => {
+        const k = it.item, open = H.open.has(k);
+        h += `<tr class="main ${open ? 'open' : ''}" data-h-item="${esc(k)}"><td class="iname"><b>${esc(it.item)}</b></td><td class="num">${it.times}</td><td class="num"><b>${m2(it.last_price)}</b>${it.last_unit ? ` <span class="muted">/${esc(it.last_unit)}</span>` : ''}</td>
+          <td class="num">${m2(it.low)}</td><td class="num">${m2(it.high)}</td><td>${changeHtml(it.change)}</td><td>${esc(fmtDate(it.last_date))}</td></tr>`;
+        if (open) {
+          h += `<tr class="detail"><td colspan="7"><table class="buys"><thead><tr><th>Date</th><th>Invoice</th><th>Job</th><th class="num">Qty</th><th class="num">Unit price ex GST</th><th class="num">Line ex GST</th></tr></thead><tbody>${it.buys.map((b) => `<tr>
+            <td>${esc(fmtDate(b.date))}</td>
+            <td>${b.has_file ? `<a class="lnk" href="${invUrl(b)}" target="_blank" rel="noopener">${esc(b.invoice_number || 'View')}</a>` : esc(b.invoice_number || '–')}</td>
+            <td>${b.jobs.length ? b.jobs.map((j) => `<button class="lnk" data-h-job="${esc(j.job_uuid)}">#${esc(j.job_number || '?')}</button>`).join(' ') : '<span class="muted">–</span>'}</td>
+            <td class="num">${b.quantity ?? ''}</td><td class="num">${m2(b.price)}</td><td class="num">${m2(b.line_total)}</td></tr>`).join('')}</tbody></table></td></tr>`;
+        }
+      });
+      h += '</tbody></table></div>';
+    }
+  } else if (sups.length) h += '<div class="hint" style="margin-top:10px">Pick a supplier to see their prices.</div>';
+  else if (H.suppliers) h += '<div class="hint" style="margin-top:10px">No supplier invoices read yet.</div>';
+  const focus = document.activeElement && document.activeElement.id === 'hQ' ? document.activeElement.selectionStart : null;
+  box.innerHTML = h;
+  if (focus != null) { const q = $('#hQ'); q.focus(); q.setSelectionRange(focus, focus); }
+}
+async function loadSupplier(name) {
+  H.supplier = name; H.data = null; H.open.clear(); H.q = '';
+  try { localStorage.setItem('jc_price_sup', name); } catch (e) { /* fine */ }
+  if (!name) return renderHistory();
+  H.loading = true; renderHistory();
+  try { H.data = await api('/price-history?supplier=' + encodeURIComponent(name)); } catch (x) { toast(x.message); }
+  H.loading = false; renderHistory();
+}
+function csv() {
+  const q = (v) => { const t = String(v ?? ''); return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
+  const lines = [['Item', 'Times bought', 'Last price ex GST', 'Unit', 'Lowest', 'Highest', 'Change %', 'Price before', 'Changed since', 'Last bought', 'Spent ex GST']];
+  for (const it of hShown()) lines.push([it.item, it.times, it.last_price, it.last_unit || '', it.low, it.high, it.change ? it.change.pct : '', it.change ? it.change.from : '', it.change ? it.change.date : '', it.last_date || '', it.spent]);
+  const blob = new Blob(['﻿' + lines.map((l) => l.map(q).join(',')).join('\r\n')], { type: 'text/csv' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = `Price history - ${H.supplier.replace(/[^\w &.-]+/g, '')}.csv`;
+  document.body.appendChild(a); a.click(); a.remove();
+}
+document.addEventListener('change', (e) => { if (e.target.id === 'hSup') loadSupplier(e.target.value); });
+document.addEventListener('input', (e) => { if (e.target.id === 'hQ') { H.q = e.target.value; renderHistory(); } });
+document.addEventListener('click', async (e) => {
+  const row = e.target.closest('[data-h-item]');
+  if (row && !e.target.closest('a, button')) { const k = row.dataset.hItem; H.open.has(k) ? H.open.delete(k) : H.open.add(k); return renderHistory(); }
+  const b = e.target.closest('[data-h-csv], [data-h-job]'); if (!b) return;
+  if (b.dataset.hCsv !== undefined) return csv();
+  if (b.dataset.hJob) {
+    const w = window.open('about:blank', '_blank');
+    try { const r = await api(`/jobs/${encodeURIComponent(b.dataset.hJob)}/open`); const url = '/card?t=' + encodeURIComponent(r.token); if (w) w.location = url; else location.href = url; }
+    catch (x) { if (w) w.close(); toast(x.message); }
+  }
+});
+(async () => {
+  try { H.suppliers = (await api('/price-history')).suppliers; } catch (x) { H.suppliers = []; }
+  let saved = ''; try { saved = localStorage.getItem('jc_price_sup') || ''; } catch (e) { /* fine */ }
+  const pick = H.suppliers.find((x) => x.supplier === saved) || H.suppliers.find((x) => /door\s*image/i.test(x.supplier));
+  if (pick) loadSupplier(pick.supplier); else renderHistory();
+})();
 </script>
 </body>
 </html>

@@ -2247,6 +2247,12 @@ window.addEventListener('message', function (e) {
       rules: repo.listRules(req.account),
     });
   });
+  // Price history: what each item has cost on a supplier's invoices.
+  api.get('/price-history', (req, res) => {
+    const supplier = String(req.query.supplier || '').trim().slice(0, 200);
+    if (!supplier) return res.json({ suppliers: repo.priceSuppliers(req.account) });
+    res.json(repo.priceHistory(req.account, supplier));
+  });
   api.post('/rules', (req, res) => {
     const text = String(req.body?.text || '').trim().slice(0, 2000);
     if (!text) return res.status(400).json({ error: 'Write the rule first' });

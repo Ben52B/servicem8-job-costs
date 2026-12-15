@@ -1341,6 +1341,104 @@ function createRepo(db, dataDir) {
       return clear ? top.job.job_uuid : null;
     },
 
+    // ---------- price history: what each item has cost on a supplier's invoices ----------
+
+    /** Suppliers with read invoices, most invoices first: [{ supplier, invoices, lines }] */
+    priceSuppliers(accountUUID) {
+      const rows = db.prepare(`SELECT invoices.supplier, invoices.id, COUNT(items.id) AS n FROM invoices JOIN items ON items.invoice_id = invoices.id
+          WHERE invoices.account_uuid IS ? AND invoices.status = 'ready' AND invoices.supplier IS NOT NULL
+            AND COALESCE(invoices.document_type, '') NOT IN ('credit_note', 'quote', 'statement', 'remittance') GROUP BY invoices.id`).all(accountUUID);
+      const by = new Map();
+      for (const r of rows) {
+        const k = supplierKey(r.supplier);
+        if (!k) continue;
+        const e = by.get(k) || { names: new Map(), invoices: 0, lines: 0 };
+        e.names.set(r.supplier, (e.names.get(r.supplier) || 0) + 1);
+        e.invoices++; e.lines += r.n;
+        by.set(k, e);
+      }
+      return [...by.values()].map((e) => ({ supplier: [...e.names.entries()].sort((a, b) => b[1] - a[1])[0][0], invoices: e.invoices, lines: e.lines }))
+        .sort((a, b) => b.invoices - a.invoices || a.supplier.localeCompare(b.supplier));
+    },
+
+    /**
+     * One row per item bought from this supplier, with every purchase: unit price ex GST (what was actually charged:
+     * the line total / quantity, so line discounts count), date, invoice and job. Items are grouped by their
+     * description, ignoring capitals, spaces and punctuation.
+     */
+    priceHistory(accountUUID, supplier) {
+      const key = supplierKey(supplier);
+      if (!key) return { supplier, items: [], invoices: 0 };
+      const invs = db.prepare(`SELECT * FROM invoices WHERE account_uuid IS ? AND status = 'ready' AND supplier IS NOT NULL
+          AND COALESCE(document_type, '') NOT IN ('credit_note', 'quote', 'statement', 'remittance')`).all(accountUUID)
+        .filter((i) => sameSupplier(supplierKey(i.supplier), key));
+      // the same invoice read twice counts once
+      const seen = new Set();
+      const list = [];
+      for (const i of invs.sort((a, b) => a.id - b.id)) {
+        if (i.invoice_number) {
+          const k = invoiceNumberKey(i.invoice_number);
+          if (seen.has(k)) continue;
+          seen.add(k);
+        }
+        list.push(i);
+      }
+      const ids = list.map((i) => i.id);
+      if (!ids.length) return { supplier, items: [], invoices: 0 };
+      const items = db.prepare(`SELECT * FROM items WHERE invoice_id IN (${ids.join(',')}) ORDER BY invoice_id, position, id`).all();
+      const jobs = new Map();
+      for (const r of db.prepare(`SELECT allocations.item_id, jobs.job_uuid, jobs.job_number FROM allocations JOIN jobs ON jobs.job_uuid = allocations.job_uuid
+          JOIN items ON items.id = allocations.item_id WHERE items.invoice_id IN (${ids.join(',')})`).all()) {
+        if (!jobs.has(r.item_id)) jobs.set(r.item_id, []);
+        jobs.get(r.item_id).push({ job_uuid: r.job_uuid, job_number: r.job_number });
+      }
+      const byInv = new Map(list.map((i) => [i.id, i]));
+      // Are the invoice's lines printed with GST in them? Compare what they add up to with the subtotal and the total.
+      const gstFactor = new Map();
+      for (const i of list) {
+        const sum = items.filter((it) => it.invoice_id === i.id).reduce((a, it) => a + (Number(it.line_total) || 0), 0);
+        const tax = Number(i.tax) || 0, total = Number(i.total), sub = i.subtotal != null ? Number(i.subtotal) : total - tax;
+        gstFactor.set(i.id, tax > 0 && isFinite(total) && Math.abs(sum - total) + 0.005 < Math.abs(sum - sub) ? (total - tax) / total : 1);
+      }
+      const groups = new Map();
+      for (const it of items) {
+        const desc = String(it.description || '').trim();
+        const k = desc.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+        const lt = Number(it.line_total);
+        if (!k || !isFinite(lt) || lt <= 0) continue; // no price, or a credit / discount line
+        const inv = byInv.get(it.invoice_id);
+        const qty = Number(it.quantity) > 0 ? Number(it.quantity) : null;
+        const unit = qty ? lt / qty : (Number(it.unit_price) > 0 ? Number(it.unit_price) : lt);
+        const g = groups.get(k) || { names: new Map(), buys: [] };
+        g.names.set(desc, (g.names.get(desc) || 0) + 1);
+        g.buys.push({
+          invoice_id: inv.id, invoice_number: inv.invoice_number, date: inv.invoice_date || String(inv.created_at || '').slice(0, 10) || null,
+          mime_type: inv.mime_type, has_file: !!inv.file_path, quantity: qty, unit: it.unit || null,
+          price: round2(unit * gstFactor.get(inv.id)), line_total: round2(lt * gstFactor.get(inv.id)), jobs: jobs.get(it.id) || [],
+        });
+        groups.set(k, g);
+      }
+      const pct = (a, b) => (b ? Math.round((a - b) / b * 1000) / 10 : null);
+      const out = [...groups.values()].map((g) => {
+        const buys = g.buys.sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')) || a.invoice_id - b.invoice_id);
+        const last = buys[buys.length - 1];
+        const prices = buys.map((b) => b.price);
+        // the last time the price was different from now
+        const before = [...buys].reverse().find((b) => Math.abs(b.price - last.price) >= 0.01);
+        return {
+          item: [...g.names.entries()].sort((a, b) => b[1] - a[1])[0][0],
+          times: buys.length,
+          quantity: Math.round(buys.reduce((a, b) => a + (b.quantity || 1), 0) * 1000) / 1000,
+          last_price: last.price, last_date: last.date, last_unit: last.unit,
+          low: Math.min(...prices), high: Math.max(...prices),
+          change: before ? { from: before.price, date: before.date, pct: pct(last.price, before.price) } : null,
+          spent: round2(buys.reduce((a, b) => a + b.line_total, 0)),
+          buys: buys.reverse(),
+        };
+      }).sort((a, b) => b.times - a.times || String(b.last_date || '').localeCompare(String(a.last_date || '')) || a.item.localeCompare(b.item));
+      return { supplier, invoices: list.length, items: out };
+    },
+
     /** "Not this job": forget the suggestion and don't suggest that job again for this invoice. */
     dismissSuggestion(invoiceId) {
       const inv = repo.getInvoice(invoiceId);
