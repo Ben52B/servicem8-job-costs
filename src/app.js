@@ -1997,7 +1997,10 @@ window.addEventListener('message', function (e) {
     const saved = repo.getPayee(accountUUID, inv.supplier);
     const payee = saved ? { bsb: saved.bsb, account_number: saved.account_number, account_name: saved.account_name, from: 'saved' }
       : printed && aba.normBsb(printed.bsb) && aba.normAccount(printed.account_number) ? { ...printed, account_name: printed.account_name || inv.supplier || '', from: 'invoice' } : null;
-    let jobNumbers = jobs.filter((j) => !repo.isStockJob(j.job_uuid)).map((j) => j.job_number).filter(Boolean);
+    // Bought for stock: the stock order job is the PO the supplier knows (not the jobs that later took parts from stock).
+    const stockJob = inv.stock_job_uuid ? repo.getJob(inv.stock_job_uuid) : null;
+    let jobNumbers = stockJob && stockJob.job_number ? [stockJob.job_number]
+      : jobs.filter((j) => !repo.isStockJob(j.job_uuid)).map((j) => j.job_number).filter(Boolean);
     // still in the Inbox: the job it looks like it's for
     if (!jobNumbers.length && inv.suggested_job_uuid && !repo.isStockJob(inv.suggested_job_uuid)) { const sj = repo.getJob(inv.suggested_job_uuid); if (sj && sj.job_number) jobNumbers = [sj.job_number]; }
     const plan = {

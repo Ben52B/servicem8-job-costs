@@ -598,6 +598,11 @@ test('stock order jobs: invoices with their job number go into stock, and other 
   assert.equal(s.totals.jobs, 1);
   assert.equal((await summary(real)).totals.total, 300);
   assert.equal((await post(stock, '/assign', { item_id: motor.item_id, quantity: 1 })).status, 400, 'a stock order job takes no costs');
+  // Paying the stock invoice: the reference is the stock order (the PO the supplier knows), not the job that took a motor
+  const pv = (await json(stock, `/pay/preview?ids=${inv.id}`)).plans[0];
+  assert.deepEqual(pv.jobs, ['208150']);
+  assert.match(pv.reference, /208150/);
+  assert.doesNotMatch(pv.reference, new RegExp(repo.getJob('normal-job').job_number || 'no-number'));
   const rep = await json(real, '/report');
   assert.ok(!rep.jobs.some((j) => j.job_uuid === 'stock-job'), 'stock order jobs are not in profit reports');
 
