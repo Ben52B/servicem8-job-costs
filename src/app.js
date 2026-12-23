@@ -1007,7 +1007,14 @@ window.addEventListener('message', function (e) {
     }
     return n;
   }
-  api.get('/ping', (req, res) => res.json({ ok: true }));
+  // ?job=1: which job this window is (read from ServiceM8 again if it's been a while), so a window can check it's still right
+  api.get('/ping', async (req, res) => {
+    if (!req.query.job || !req.job) return res.json({ ok: true });
+    refreshJob(req.job, req.account);
+    await Promise.race([refreshDone(req.job.job_uuid), new Promise((r) => setTimeout(r, 3000))]);
+    const j = repo.getJob(req.job.job_uuid) || req.job;
+    res.json({ ok: true, job_number: j.job_number || null, client_name: j.client_name || null });
+  });
   /** A business that hasn't set up yet (and has no invoices) gets the welcome page offered. */
   const needsWelcome = (accountUUID) => !settingsFor(accountUUID).onboarded
     && !repo.db.prepare('SELECT 1 FROM invoices WHERE account_uuid IS ? LIMIT 1').get(accountUUID);
@@ -1347,6 +1354,8 @@ window.addEventListener('message', function (e) {
       if (is_stock !== null && typeof is_stock !== 'boolean') return res.status(400).json({ error: 'is_stock must be true, false or null' });
       // The window says which job number it's showing; ServiceM8 must agree before invoices are moved.
       const shown = req.body?.job_number != null ? String(req.body.job_number).replace(/^#/, '').trim() : null;
+      // A window opened before this check doesn't say which job it shows: it may be showing another job's details.
+      if (!shown && req.job.job_number) return res.status(409).json({ error: 'Nothing changed: this Job Costs window is out of date. Close it and open Job Costs again from the job in ServiceM8.' });
       if (shown) {
         const token = await accessTokenFor(req.account, eventTokens.get(req.account ?? null));
         const info = token ? await Promise.race([fetchJobImpl(req.job.job_uuid, token).catch(() => null), new Promise((r) => setTimeout(() => r(null), 5000))]) : null;

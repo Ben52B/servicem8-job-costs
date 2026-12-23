@@ -306,6 +306,22 @@ if (BOOT && BOOT.home) document.querySelectorAll('[data-back]').forEach((a) => {
     e.preventDefault(); location.href = u.href;
   }, true);
 })();
+// Coming back to the window: check it still shows the job it really is (ServiceM8's number).
+let lastJobCheck = 0;
+async function checkJobOnReturn() {
+  if (document.visibilityState !== 'visible' || !BOOT || !BOOT.token || !state.data || !state.data.job || Date.now() - lastJobCheck < 15000) return;
+  lastJobCheck = Date.now();
+  try {
+    const r = await api('/ping?job=1');
+    const shown = String(state.data.job.job_number || '');
+    if (r.job_number && shown && String(r.job_number) !== shown) {
+      alert(`This window is job #${r.job_number}${r.client_name ? ' (' + r.client_name + ')' : ''} in ServiceM8, not #${shown}. It will now show #${r.job_number}.`);
+      state.selected = null; state.previewKey = null; load();
+    }
+  } catch (e) { /* offline: try next time */ }
+}
+document.addEventListener('visibilitychange', checkJobOnReturn);
+window.addEventListener('focus', checkJobOnReturn);
 setInterval(() => { if (BOOT && BOOT.token) fetch('/api/ping', { headers: { Authorization: 'Bearer ' + BOOT.token } }).then(noteToken).catch(() => {}); }, 30 * 60 * 1000);
 const state = { pcOpen: new Set(), data: null, selected: null, pollTimer: null, confirmDel: null, editing: null, draft: {}, editQuote: false, previewKey: null,
   mkOpen: null, forceDetail: false, modal: null, attachTo: null };

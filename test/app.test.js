@@ -632,23 +632,24 @@ test('stock order jobs: invoices with their job number go into stock, and other 
   assert.ok(!rep.jobs.some((j) => j.job_uuid === 'stock-job'), 'stock order jobs are not in profit reports');
 
   // The switch: turning a normal job with costs into a stock order job moves its invoices into stock
+  JOBS['switch-job'] = { jobNumber: '208160', jobTitle: '1 Switch St' };
   const sw = await openCard('switch-job');
   await upload(sw, 'door.pdf');
   const door = latestInvoice();
   assert.equal((await summary(sw)).totals.total, 3000);
-  await api(sw, '/job', { method: 'PATCH', json: { is_stock: true } });
+  await api(sw, '/job', { method: 'PATCH', json: { is_stock: true, job_number: JOBS['switch-job'].jobNumber } });
   s = await summary(sw);
   assert.equal(s.stock, true);
   assert.equal(s.totals.left, 3000);
   assert.equal(repo.getInvoice(door.id).stock_job_uuid, 'switch-job');
-  await api(sw, '/job', { method: 'PATCH', json: { is_stock: false } });
+  await api(sw, '/job', { method: 'PATCH', json: { is_stock: false, job_number: JOBS['switch-job'].jobNumber } });
   s = await summary(sw);
   assert.equal(s.stock, undefined);
   // unticked: the invoice comes back onto the job as its cost (it used to be left in stock and vanish from the job)
   assert.equal(s.totals.total, 3000);
   assert.equal(repo.getInvoice(door.id).kept_as_stock, 0);
   // ticked again: back into stock on this order
-  await api(sw, '/job', { method: 'PATCH', json: { is_stock: true } });
+  await api(sw, '/job', { method: 'PATCH', json: { is_stock: true, job_number: JOBS['switch-job'].jobNumber } });
   s = await summary(sw);
   assert.deepEqual([s.stock, s.totals.left, s.invoices.length], [true, 3000, 1]);
 });
@@ -1602,7 +1603,7 @@ test('wrong job: ✎ Change moves a whole invoice to another job or to stock (In
   const ta = await openCard('mv2-a', 'acc-mv2');
   const tb = await openCard('mv2-b', 'acc-mv2');
   const ts = await openCard('mv2-s', 'acc-mv2');
-  await api(ts, '/job', { method: 'PATCH', json: { is_stock: true } });
+  await api(ts, '/job', { method: 'PATCH', json: { is_stock: true, job_number: '208412' } });
   const inv = repo.createInvoice({ accountUUID: 'acc-mv2', source: 'upload' });
   repo.saveExtraction(inv.id, { supplier_name: 'Merlin', invoice_number: 'M-410', total: 1100, tax: 100, subtotal: 1000, items: [{ description: 'Motor', quantity: 5, line_total: 1000, category: 'materials' }] });
   // sent to a job marked as a stock order: it's in stock, and the Inbox says so
@@ -2466,6 +2467,10 @@ test('a job saved here under the wrong number: Go to job # checks with ServiceM8
   assert.equal(r.status, 409);
   assert.match((await r.json()).error, /really job #208364/);
   assert.equal(repo.getJob('wn-real').is_stock, false, 'not ticked');
+  // a window opened before this check (it doesn't say which job it shows): nothing changes, it's asked to reopen
+  const stale = await fetch(`${base}/api/job`, { method: 'PATCH', headers: { Authorization: 'Bearer ' + t, 'Content-Type': 'application/json' }, body: JSON.stringify({ is_stock: true }) });
+  assert.equal(stale.status, 409);
+  assert.equal(repo.getJob('wn-real').is_stock, false);
   // the right window ticks fine
   const ok = await fetch(`${base}/api/job`, { method: 'PATCH', headers: { Authorization: 'Bearer ' + found.token, 'Content-Type': 'application/json' }, body: JSON.stringify({ is_stock: true, job_number: '208653' }) });
   assert.equal(ok.status, 200);
