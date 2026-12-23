@@ -2426,6 +2426,33 @@ test('reading what a customer paid for a job from ServiceM8: paid in full, part 
   } finally { global.fetch = real; }
 });
 
+test('Go to job #: only ever the job with that number, even if ServiceM8 sends back other jobs', async () => {
+  const { findJobByNumber } = require('../src/servicem8');
+  const real = global.fetch;
+  const answer = (body) => ({ ok: true, status: 200, headers: { get: () => null }, json: async () => body, text: async () => JSON.stringify(body) });
+  try {
+    // ServiceM8 answers with other jobs first (e.g. the filter not applied, or the new job not in the list yet)
+    global.fetch = async () => answer([{ uuid: 'bluetec', generated_job_id: '208364', active: 1 }, { uuid: 'agg', generated_job_id: '208653', active: 1 }]);
+    assert.equal(await findJobByNumber('208653', 'tok'), 'agg');
+    global.fetch = async () => answer([{ uuid: 'bluetec', generated_job_id: '208364', active: 1 }]);
+    assert.equal(await findJobByNumber('208653', 'tok'), null, 'not the wrong job');
+  } finally { global.fetch = real; }
+  // and the app refuses a lookup that comes back with a job of another number
+  const wrongApp = createApp({ config, repo, processor, fetchJobImpl, fetchActiveJobsImpl, diaryApi: fakeDiary, findJobByNumberImpl: async () => 'job-b' });
+  const srv = wrongApp.listen(0); const b2 = `http://127.0.0.1:${srv.address().port}`;
+  try {
+    // open a job through ServiceM8 on this app, so it has ServiceM8 access to look jobs up with
+    const ev = jwt.sign({ eventName: 'job_costs_open', eventArgs: { jobUUID: 'job-a' }, auth: { accountUUID: 'acc-1', accessToken: 'x' } }, SECRET);
+    const { eventResponse } = await (await fetch(`${b2}/servicem8/addon`, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: ev })).json();
+    const t = decodeURIComponent(eventResponse.match(/[?&]t=([^"&]+)/)[1]);
+    assert.notEqual(repo.getJob('job-b').job_number, '999111');
+    const r = await fetch(`${b2}/api/jobs/find?number=999111`, { headers: { Authorization: 'Bearer ' + t } });
+    assert.equal(r.status, 404, 'the lookup gave a job with another number: not opened');
+    const ok = await fetch(`${b2}/api/jobs/find?number=${repo.getJob('job-b').job_number}`, { headers: { Authorization: 'Bearer ' + t } });
+    assert.equal(ok.status, 200);
+  } finally { srv.close(); }
+});
+
 test('filing a paid email in Outlook: finds Paid (or Inbox / Paid), the supplier’s folder under it (never makes one), marks read, moves', async () => {
   const { fileInOutlook, sameName } = require('../src/mailfile');
   const calls = [];

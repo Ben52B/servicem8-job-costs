@@ -351,7 +351,11 @@ function createApp({ config, repo, processor, fetchJobImpl = fetchJob, fetchActi
     if (!token) return null;
     const uuid = await findJobByNumberImpl(String(number), token);
     if (!uuid) return null;
+    // Never open a job under the wrong number: the job must really be this number (in ServiceM8, and here if it's known).
+    const local = repo.getJob(uuid);
+    if (local && local.job_number && String(local.job_number) !== String(number)) return null;
     const info = await fetchJobImpl(uuid, token);
+    if (info && info.jobNumber && String(info.jobNumber) !== String(number)) return null;
     return repo.ensureJob({ jobUUID: uuid, accountUUID, ...(withStockFlag(info, accountUUID) || {}), jobNumber: (info && info.jobNumber) || String(number) });
   }
   // Invoices with a job number Job Costs hasn't seen (e.g. completed jobs): look them up.

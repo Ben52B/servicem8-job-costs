@@ -139,7 +139,9 @@ async function findJobByNumber(jobNumber, accessToken) {
       signal: AbortSignal.timeout(10000),
     });
     if (!res.ok) return null;
-    const j = [].concat(await res.json()).find((x) => x && x.uuid && String(x.active) !== '0');
+    // Only the job with exactly this number: if ServiceM8 sends back other jobs too, never take one of those.
+    const want = String(jobNumber).trim();
+    const j = [].concat(await res.json()).find((x) => x && x.uuid && String(x.active) !== '0' && String(x.generated_job_id ?? '').trim() === want);
     return j ? j.uuid : null;
   } catch {
     return null;
