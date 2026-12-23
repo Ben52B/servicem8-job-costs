@@ -16,8 +16,8 @@ const InvoiceSchema = z.object({
   currency: z.string().nullable().describe('ISO code, e.g. AUD'),
   subtotal: z.number().nullable().describe('Total before tax.'),
   tax: z.number().nullable().describe('GST / VAT / sales tax amount.'),
-  total: z.number().nullable().describe('Final amount payable including tax. Negative for credit notes.'),
-  payment_status: z.enum(['paid', 'unpaid', 'unknown']).describe('"paid" only if the document clearly shows it was paid in full (receipt, PAID stamp, balance due 0).'),
+  total: z.number().nullable().describe('The invoice total including tax (what the invoice is for), before any payments. Never the amount paid or the balance still owing. Negative for credit notes.'),
+  payment_status: z.enum(['paid', 'unpaid', 'unknown']).describe('"paid" only if the document clearly shows it was paid in full (receipt, PAID stamp, balance due 0). A "Payment 0.00" line means nothing has been paid yet: not paid.'),
   items: z.array(z.object({
     description: z.string().describe('Short, clear description of what was bought, e.g. "Sectional garage door 4.8m x 2.1m Monument".'),
     category: z.enum(CATEGORIES),
@@ -48,6 +48,7 @@ Extract the document's details exactly as printed. Rules:
 - List every charged line, including freight, delivery, fees and discounts (discounts as negative amounts). Skip zero-value and heading lines.
 - Category guide: physical goods (doors, motors, posts, covers, fixings) = materials; work done by another business = subcontractor; your own staff time = labour; hired tools/machines = equipment_hire; delivery/shipping = freight; card surcharges, admin or disposal fees = fees.
 - Use null when a value is not shown. Never invent numbers.
+- The total is what the invoice charges, including GST. Lines such as "Payment", "Amount paid", "Balance due" or "Amount owing" after it are payments, not the total: a "Payment 0.00" or "Balance due 0.00" line never makes the total 0.
 - Dates as YYYY-MM-DD. Australian documents use day/month/year.
 - Credit notes: make total and line amounts negative.
 - If the file contains several invoices, extract the first one and say so in notes.

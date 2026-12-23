@@ -1350,9 +1350,11 @@ window.addEventListener('message', function (e) {
       if (shown) {
         const token = await accessTokenFor(req.account, eventTokens.get(req.account ?? null));
         const info = token ? await Promise.race([fetchJobImpl(req.job.job_uuid, token).catch(() => null), new Promise((r) => setTimeout(() => r(null), 5000))]) : null;
-        const real = (info && info.jobNumber) || req.job.job_number;
+        // Only ServiceM8's own answer counts (what's saved here could be out of date); no answer, no block.
+        const real = info && info.jobNumber ? String(info.jobNumber) : null;
         if (info) { repo.ensureJob({ jobUUID: req.job.job_uuid, accountUUID: req.account, ...(withStockFlag(info, req.account) || {}) }); fetchedAt.set(req.job.job_uuid, Date.now()); }
-        if (real && String(real) !== shown) {
+        if (real && real !== shown) {
+          console.log(`Stock switch refused: window shows #${shown}, ServiceM8 says job ${req.job.job_uuid} is #${real}`);
           return res.status(409).json({ error: `Nothing changed: this window is really job #${real} in ServiceM8, not #${shown}. Close Job Costs and open it from job #${shown} in ServiceM8.`, real_job_number: real });
         }
       }

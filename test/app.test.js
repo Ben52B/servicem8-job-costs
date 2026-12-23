@@ -2472,6 +2472,19 @@ test('a job saved here under the wrong number: Go to job # checks with ServiceM8
   assert.equal(repo.getJob('wn-new').is_stock, true);
 });
 
+test('reading money: lines with no prices share the total by quantity; a $0 total (the payment line) uses the charges', async () => {
+  const inv = repo.createInvoice({ accountUUID: 'acc-1', source: 'email' });
+  repo.saveExtraction(inv.id, { supplier_name: 'AGG Doors', invoice_number: '1124725', subtotal: 4846, tax: 484.6, total: 5330.6,
+    items: [{ description: 'Merlin Commander Elite', quantity: 8, line_total: 0 }, { description: 'Merlin SilentDrive Elite', quantity: 6, line_total: 0 }] });
+  const costs = repo.db.prepare('SELECT cost FROM items WHERE invoice_id = ? ORDER BY position, id').all(inv.id).map((r) => r.cost);
+  assert.deepEqual(costs, [2769.14, 2076.86], '4846 x 8/14 and x 6/14');
+  const inv2 = repo.createInvoice({ accountUUID: 'acc-1', source: 'email' });
+  repo.saveExtraction(inv2.id, { supplier_name: 'X', subtotal: 200, tax: 20, total: 0, items: [{ description: 'a', line_total: 120 }, { description: 'b', line_total: 80 }] });
+  assert.equal(repo.getInvoice(inv2.id).total, 220);
+  assert.deepEqual(repo.db.prepare('SELECT cost FROM items WHERE invoice_id = ? ORDER BY position, id').all(inv2.id).map((r) => r.cost), [120, 80]);
+  assert.match(repo.getInvoice(inv2.id).notes, /read as \$0/);
+});
+
 test('filing a paid email in Outlook: finds Paid (or Inbox / Paid), the supplier’s folder under it (never makes one), marks read, moves', async () => {
   const { fileInOutlook, sameName } = require('../src/mailfile');
   const calls = [];

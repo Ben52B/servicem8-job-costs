@@ -222,11 +222,15 @@ function exGst(total, tax) {
  */
 function allocateCosts(items, invoiceTotal) {
   const sumLines = items.reduce((s, it) => s + (Number(it.line_total) || 0), 0);
-  if (invoiceTotal == null || !isFinite(invoiceTotal) || Math.abs(sumLines) < 0.005) {
-    return items.map((it) => round2(it.line_total));
-  }
-  const factor = invoiceTotal / sumLines;
-  const costs = items.map((it) => round2((Number(it.line_total) || 0) * factor));
+  if (invoiceTotal == null || !isFinite(invoiceTotal) || !items.length) return items.map((it) => round2(it.line_total));
+  // Lines with no prices printed (only quantities): share the total by quantity (or evenly), not $0 each.
+  const priced = Math.abs(sumLines) >= 0.005;
+  if (!priced && Math.abs(invoiceTotal) < 0.005) return items.map((it) => round2(it.line_total));
+  const weight = (it) => (priced ? Number(it.line_total) || 0
+    : items.every((x) => Number(x.quantity) > 0) ? Number(it.quantity) : 1);
+  const sumW = items.reduce((s, it) => s + weight(it), 0);
+  const factor = invoiceTotal / sumW;
+  const costs = items.map((it) => round2(weight(it) * factor));
   const diff = round2(invoiceTotal - costs.reduce((s, c) => s + c, 0));
   if (diff !== 0 && costs.length) {
     let idx = 0;
@@ -1040,7 +1044,18 @@ function createRepo(db, dataDir) {
       if (!items.length && x.total != null) {
         items.push({ description: x.supplier_name ? `Invoice from ${x.supplier_name}` : 'Invoice total', category: 'other', line_total: x.total });
       }
-      const total = x.total != null ? x.total : items.reduce((s, it) => s + (Number(it.line_total) || 0), 0);
+      let total = x.total != null ? x.total : items.reduce((s, it) => s + (Number(it.line_total) || 0), 0);
+      // A total of $0 with charged lines is the amount still owing or paid ("Payment 0", "Balance due 0"),
+      // not what the invoice is for: use subtotal + GST (or the lines) instead.
+      const lineSum = round2(items.reduce((s, it) => s + (Number(it.line_total) || 0), 0));
+      if (Math.abs(Number(total) || 0) < 0.005 && Math.abs(lineSum) >= 0.005) {
+        const tax = Number(x.tax) || 0;
+        const fromSub = x.subtotal != null && Math.abs(x.subtotal) >= 0.005 ? round2(Number(x.subtotal) + tax) : null;
+        // lines printed ex GST (they add up to the subtotal, or to 10x the GST): add the GST
+        const linesExGst = tax && (x.subtotal != null ? Math.abs(lineSum - x.subtotal) < 0.05 : Math.abs(lineSum - tax * 10) < 0.5);
+        total = fromSub != null ? fromSub : round2(lineSum + (linesExGst ? tax : 0));
+        x = { ...x, total, notes: [x.notes, `The total was read as $0 (probably the amount paid or still owing), so the invoice's charges were used: $${total.toFixed(2)}. Check it against the invoice.`].filter(Boolean).join(' ') };
+      }
       const costs = allocateCosts(items, exGst(total, x.tax));
       const alreadyPaid = x.payment_status === 'paid';
 
@@ -2247,6 +2262,10 @@ function createRepo(db, dataDir) {
       return db.prepare("SELECT * FROM invoices WHERE status = 'processing'").all();
     },
   };
+  // Invoices read before lines with no prices were handled: every line $0 although the invoice has a total.
+  for (const { id } of db.prepare(`SELECT invoices.id FROM invoices JOIN items ON items.invoice_id = invoices.id
+      WHERE invoices.status = 'ready' AND ABS(COALESCE(invoices.total, 0)) >= 0.005
+      GROUP BY invoices.id HAVING MAX(ABS(items.line_total)) < 0.005 AND MAX(ABS(items.cost)) < 0.005`).all()) repo.reallocate(id);
   return repo;
 }
 
