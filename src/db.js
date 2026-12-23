@@ -377,6 +377,8 @@ function migrateColumns(db) {
   // Stock order job: auto = matched by client/category; manual = the switch on the card (wins when set).
   if (!jobCols.includes('stock_auto')) db.exec('ALTER TABLE jobs ADD COLUMN stock_auto INTEGER NOT NULL DEFAULT 0');
   if (!jobCols.includes('stock_manual')) db.exec('ALTER TABLE jobs ADD COLUMN stock_manual INTEGER');
+  db.exec(`CREATE TABLE IF NOT EXISTS job_number_changes (id INTEGER PRIMARY KEY AUTOINCREMENT, job_uuid TEXT, old_number TEXT, new_number TEXT,
+    old_client TEXT, new_client TEXT, source TEXT, at TEXT)`);
   // The stock order job an invoice in stock came in on.
   if (!cols(db, 'invoices').includes('stock_job_uuid')) db.exec('ALTER TABLE invoices ADD COLUMN stock_job_uuid TEXT');
   // Link to the ServiceM8 job diary: the file there (pulled from it, or copied to it) and our note.
@@ -531,6 +533,13 @@ function createRepo(db, dataDir) {
           }
         }
       } else {
+        // A ServiceM8 job's number never changes: if it does here, something mixed two jobs up. Record where from.
+        if (jobNumber && job.job_number && String(jobNumber) !== String(job.job_number)) {
+          const from = String(new Error().stack).split('\n').slice(2, 7).map((l) => l.trim().replace(/^at /, '').replace(/\(?\/.*\/(src\/[^:]+:\d+):\d+\)?/, '$1')).join(' < ');
+          console.error(`JOB NUMBER CHANGED: job ${jobUUID} was #${job.job_number} (${job.client_name || '-'}), now #${jobNumber} (${clientName || '-'}) from ${from}`);
+          try { db.prepare('INSERT INTO job_number_changes (job_uuid, old_number, new_number, old_client, new_client, source, at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+            .run(jobUUID, job.job_number, String(jobNumber), job.client_name || null, clientName || null, from.slice(0, 800), new Date().toISOString()); } catch { /* keep going */ }
+        }
         db.prepare(`UPDATE jobs SET job_number = COALESCE(?, job_number), job_title = COALESCE(?, job_title),
             account_uuid = COALESCE(?, account_uuid), sm8_status = COALESCE(?, sm8_status) WHERE job_uuid = ?`)
           .run(jobNumber, jobTitle, accountUUID, status, jobUUID);

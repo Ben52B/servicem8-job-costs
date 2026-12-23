@@ -315,7 +315,7 @@ async function checkJobOnReturn() {
     const r = await api('/ping?job=1');
     const shown = String(state.data.job.job_number || '');
     if (r.job_number && shown && String(r.job_number) !== shown) {
-      alert(`This window is job #${r.job_number}${r.client_name ? ' (' + r.client_name + ')' : ''} in ServiceM8, not #${shown}. It will now show #${r.job_number}.`);
+      alert(`This window is job #${r.job_number}${r.client_name ? ' (' + r.client_name + ')' : ''} in ServiceM8, not #${shown}. It will now show #${r.job_number}.\n\n(For support: ${r.job_uuid || ''})`);
       state.selected = null; state.previewKey = null; load();
     }
   } catch (e) { /* offline: try next time */ }

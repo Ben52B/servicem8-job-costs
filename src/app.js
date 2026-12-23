@@ -1010,10 +1010,15 @@ window.addEventListener('message', function (e) {
   // ?job=1: which job this window is (read from ServiceM8 again if it's been a while), so a window can check it's still right
   api.get('/ping', async (req, res) => {
     if (!req.query.job || !req.job) return res.json({ ok: true });
-    refreshJob(req.job, req.account);
-    await Promise.race([refreshDone(req.job.job_uuid), new Promise((r) => setTimeout(r, 3000))]);
-    const j = repo.getJob(req.job.job_uuid) || req.job;
-    res.json({ ok: true, job_number: j.job_number || null, client_name: j.client_name || null });
+    // ask ServiceM8 itself (not what's saved here)
+    const token = await accessTokenFor(req.account, eventTokens.get(req.account ?? null)).catch(() => null);
+    const info = token ? await Promise.race([fetchJobImpl(req.job.job_uuid, token).catch(() => null), new Promise((r) => setTimeout(() => r(null), 5000))]) : null;
+    if (!info || !info.jobNumber) return res.json({ ok: true, job_number: null });
+    const saved = req.job.job_number;
+    if (saved && String(saved) !== String(info.jobNumber)) console.error(`Window check: job ${req.job.job_uuid} is saved as #${saved} (${req.job.client_name || '-'}), ServiceM8 says #${info.jobNumber} (${info.clientName || '-'})`);
+    repo.ensureJob({ jobUUID: req.job.job_uuid, accountUUID: req.account, ...(withStockFlag(info, req.account) || {}) });
+    fetchedAt.set(req.job.job_uuid, Date.now());
+    res.json({ ok: true, job_uuid: req.job.job_uuid, job_number: info.jobNumber, client_name: info.clientName || null });
   });
   /** A business that hasn't set up yet (and has no invoices) gets the welcome page offered. */
   const needsWelcome = (accountUUID) => !settingsFor(accountUUID).onboarded
