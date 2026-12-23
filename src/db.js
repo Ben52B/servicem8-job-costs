@@ -625,7 +625,17 @@ function createRepo(db, dataDir) {
           WHERE allocations.job_uuid = ?`).all(jobUUID);
         tx(() => { for (const { id } of invs) { repo.removeFromJob(id, jobUUID); repo.linkToStock(id, jobUUID); } });
       } else {
-        db.prepare('UPDATE invoices SET stock_job_uuid = NULL WHERE stock_job_uuid = ?').run(jobUUID);
+        // Switched back to a normal job: its stock invoices that no other job has taken from come back onto it as costs;
+        // ones other jobs took parts from stay in stock (no longer tied to this job).
+        const linked = db.prepare('SELECT id FROM invoices WHERE stock_job_uuid = ?').all(jobUUID);
+        tx(() => {
+          for (const { id } of linked) {
+            if (!repo.jobsOnInvoice(id).length) {
+              db.prepare('UPDATE invoices SET kept_as_stock = 0, stock_job_uuid = NULL WHERE id = ?').run(id);
+              repo.assignWhole(id, jobUUID, {});
+            } else db.prepare('UPDATE invoices SET stock_job_uuid = NULL WHERE id = ?').run(id);
+          }
+        });
       }
     },
 

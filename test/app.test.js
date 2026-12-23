@@ -642,7 +642,15 @@ test('stock order jobs: invoices with their job number go into stock, and other 
   assert.equal(s.totals.left, 3000);
   assert.equal(repo.getInvoice(door.id).stock_job_uuid, 'switch-job');
   await api(sw, '/job', { method: 'PATCH', json: { is_stock: false } });
-  assert.equal((await summary(sw)).stock, undefined);
+  s = await summary(sw);
+  assert.equal(s.stock, undefined);
+  // unticked: the invoice comes back onto the job as its cost (it used to be left in stock and vanish from the job)
+  assert.equal(s.totals.total, 3000);
+  assert.equal(repo.getInvoice(door.id).kept_as_stock, 0);
+  // ticked again: back into stock on this order
+  await api(sw, '/job', { method: 'PATCH', json: { is_stock: true } });
+  s = await summary(sw);
+  assert.deepEqual([s.stock, s.totals.left, s.invoices.length], [true, 3000, 1]);
 });
 
 test('wrong suggestion: change the job, or send it to stock', async () => {
