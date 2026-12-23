@@ -1779,7 +1779,7 @@ function createRepo(db, dataDir) {
       const allocs = repo._allocsByItem(ids);
       const byInv = new Map(ids.map((id) => [id, []]));
       for (const it of items) byInv.get(it.invoice_id).push(it);
-      const jobsById = new Map(db.prepare('SELECT job_uuid, job_number, job_title, client_name, job_address, COALESCE(stock_manual, stock_auto) AS is_stock FROM jobs WHERE account_uuid IS ?').all(accountUUID).map((j) => [j.job_uuid, j]));
+      const jobsById = new Map(db.prepare('SELECT job_uuid, job_number, job_title, client_name, job_address, sm8_status, COALESCE(stock_manual, stock_auto) AS is_stock FROM jobs WHERE account_uuid IS ?').all(accountUUID).map((j) => [j.job_uuid, j]));
       const firstSeen = new Map();
       const out = [];
       for (const inv of invoices.slice().reverse()) {
@@ -1799,8 +1799,19 @@ function createRepo(db, dataDir) {
           paid: lines.length > 0 && lines.every((l) => l.paid), created_at: inv.created_at,
           total_ex: exGst(inv.total, inv.tax), category: inv.category, source: inv.source, file_path: inv.file_path, mime_type: inv.mime_type, email_from: inv.email_from, email_subject: inv.email_subject,
           untouched, kept_as_stock: !!inv.kept_as_stock, duplicate_of: dupOf,
-          // mentions two or more jobs: offered to split between them
-          multi_jobs: untouched ? (() => { const m = repo.jobsMentioned(inv.id); return m.length >= 2 ? m.map((j) => ({ job_uuid: j.job_uuid, job_number: j.job_number })) : null; })() : null,
+          // Mentions two or more jobs. A split is offered only when different lines are for different jobs;
+          // otherwise (one line, or the numbers are only in the reference / email) each job gets its own "Add to" button.
+          ...(untouched ? (() => {
+            const m = repo.jobsMentioned(inv.id);
+            if (m.length < 2) return { multi_jobs: null, job_choices: null };
+            const withLines = m.filter((j) => j.lines.length && j.lines.length < lines.length);
+            const splitable = lines.length >= 2 && withLines.length >= 2;
+            const rank = (j) => { const full = jobsById.get(j.job_uuid) || {}; return ['Quote', 'Work Order'].includes(full.sm8_status || 'Work Order') ? 0 : 1; };
+            const pick = m.map((j) => ({ job_uuid: j.job_uuid, job_number: j.job_number, job_title: j.job_title,
+              status: (jobsById.get(j.job_uuid) || {}).sm8_status || null, on_lines: j.lines.length > 0 }))
+              .sort((a, b) => rank(a) - rank(b) || Number(b.on_lines) - Number(a.on_lines) || String(b.job_number).localeCompare(String(a.job_number), undefined, { numeric: true }));
+            return splitable ? { multi_jobs: pick, job_choices: null } : { multi_jobs: null, job_choices: pick };
+          })() : { multi_jobs: null, job_choices: null }),
           price_check: parseJson(inv.price_check, null), price_check_status: inv.price_check_status || null, possible_duplicate: untouched ? repo.possibleDuplicate(inv) : null,
           stock_job: inv.stock_job_uuid && jobsById.get(inv.stock_job_uuid)
             ? { job_uuid: inv.stock_job_uuid, job_number: jobsById.get(inv.stock_job_uuid).job_number } : null,

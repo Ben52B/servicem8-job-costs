@@ -527,6 +527,22 @@ test('inbox search: each invoice carries its supplier, number, client, site addr
   for (const w of ['door image', '00003441', 'clint van beveren', '382 north road, ormond', 'po 382']) assert.ok(i.search.includes(w), w);
 });
 
+test('inbox: a one-line invoice that mentions two jobs offers "Add to" each job, not a split; open jobs first', async () => {
+  const t = await openCard('job-choice');
+  repo.ensureJob({ jobUUID: 'jc-old', accountUUID: 'acc-1', jobNumber: '198073', jobTitle: 'Old job', status: 'Completed' });
+  repo.ensureJob({ jobUUID: 'jc-new', accountUUID: 'acc-1', jobNumber: '208302', jobTitle: 'New job', status: 'Work Order' });
+  const inv = repo.createInvoice({ accountUUID: 'acc-1', source: 'upload' });
+  repo.saveExtraction(inv.id, { supplier_name: 'A2Z Flashings Pty Ltd', invoice_number: 'O-145076', references: ['198073', 'PO 208302'],
+    total: 36.37, tax: 3.31, subtotal: 33.06, items: [{ description: 'Flashing 3m', line_total: 33.06 }] });
+  repo.suggestJob(inv.id);
+  let i = (await json(t, '/inbox')).invoices.find((x) => x.id === inv.id);
+  assert.equal(i.multi_jobs, null);
+  assert.deepEqual(i.job_choices.map((j) => j.job_number), ['208302', '198073']);
+  // one click puts it on the job
+  assert.equal((await post(t, `/inbox/${inv.id}/assign`, { job_uuid: 'jc-new' })).status, 200);
+  assert.ok(repo.jobsOnInvoice(inv.id).some((j) => j.job_uuid === 'jc-new'));
+});
+
 test('quoted price comes from ServiceM8 and can be overridden', async () => {
   const t = await openCard('job-quote');
   assert.equal((await summary(t)).totals.quote, 5000);

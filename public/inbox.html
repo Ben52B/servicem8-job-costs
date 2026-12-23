@@ -441,9 +441,11 @@ function render() {
         <span class="go"><button class="primary" data-split="${i.id}">✂ Split between jobs</button></span></div>` : ''}
       ${s ? `<div class="sugg"><span class="why">💡 Looks like <b>${esc(jobLabel(s))}</b><span class="muted"> – ${esc(s.reason || '')}</span></span>
         <span class="go">${paidBox}<button class="primary" data-assign="${i.id}" data-job="${esc(s.job_uuid)}">✓ ${s.is_stock ? 'Add to stock order' : 'Add to'} #${esc(s.job_number)}</button>${!s.is_stock ? openJob(s.job_uuid, s.job_number) : ''}</span></div>`
+        : i.job_choices ? `<div class="sugg"><span class="why">💡 It mentions <b>${i.job_choices.length} jobs</b><span class="muted"> – which one is it for?</span></span>
+        <span class="go">${paidBox}${i.job_choices.map((j, k) => `<button class="${k === 0 ? 'primary' : ''}" data-assign="${i.id}" data-job="${esc(j.job_uuid)}" title="${esc([j.job_title, j.status && j.status !== 'Work Order' ? j.status : ''].filter(Boolean).join(' · '))}">✓ Add to #${esc(j.job_number)}${j.status && !['Work Order', 'Quote'].includes(j.status) ? ` <span style="font-weight:500;opacity:.75">(${esc(j.status)})</span>` : ''}</button>`).join('')}</span></div>`
         : i.looks_like_stock ? `<div class="sugg"><span class="why">💡 Looks like stock<span class="muted"> – no job number or site on it, and it reads like a restock order</span></span>
         <span class="go">${paidBox}<button class="primary" data-stock="${i.id}">✓ 📦 Send to stock</button></span></div>` : ''}
-      <div class="acts left">${fileLink(i)}${s || i.looks_like_stock ? '' : paidBox}${jobBox(i.id, !!s)}
+      <div class="acts left">${fileLink(i)}${s || i.looks_like_stock || i.job_choices ? '' : paidBox}${jobBox(i.id, !!s)}
         ${i.looks_like_stock ? '' : `<button data-stock="${i.id}" title="Not for one job – keep it to take items from later">📦 Send to stock</button>`}
         ${i.lines.length && !i.multi_jobs ? `<button data-split="${i.id}" title="One invoice for several jobs: give each job its part">✂ Split between jobs</button>` : ''}
         <span style="flex:1"></span><button class="danger" data-del="${i.id}" title="Not a cost (e.g. a remittance or a duplicate)">🗑 Delete</button></div></div>`;
