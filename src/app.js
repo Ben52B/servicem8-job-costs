@@ -24,7 +24,7 @@ const { mainJobNumber } = require('./db');
 
 const MAX_FILE_MB = 25;
 const page = (name) => fs.readFileSync(path.join(__dirname, '..', 'public', name), 'utf8');
-const PAGES = { card: page('card.html'), report: page('report.html'), inbox: page('inbox.html'), bills: page('bills.html'), checks: page('checks.html'), summary: page('summary.html'), prices: page('prices.html'), stock: page('stock.html'), home: page('home.html'), settings: page('settings.html'), welcome: page('welcome.html'), picklist: page('picklist.html'), kits: page('kits.html') };
+const PAGES = { card: page('card.html'), report: page('report.html'), inbox: page('inbox.html'), bills: page('bills.html'), checks: page('checks.html'), prices: page('prices.html'), stock: page('stock.html'), home: page('home.html'), settings: page('settings.html'), welcome: page('welcome.html'), picklist: page('picklist.html'), kits: page('kits.html') };
 
 /** undefined = not sent, null/'' = clear, a known code = set; anything else is invalid. */
 function parseReason(value) {
@@ -742,7 +742,7 @@ function createApp({ config, repo, processor, fetchJobImpl = fetchJob, fetchActi
   // The window ServiceM8 shows: our page in a frame, sized to fit (the app shows it full screen).
   // (The viewport line makes phones use their real width: without it the ServiceM8 app draws the window
   // at desktop width and shrinks it, which squeezes and cuts the page.)
-  const windowHtml = (url) => `<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  const windowHtml = (url, size = 'compact') => `<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <style>html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: #f4f7f6; }</style>
 <script src="https://platform.servicem8.com/sdk/1.0/sdk.js"></script>
 <script>
@@ -756,7 +756,7 @@ function fit(size) {
     else sm8.resizeWindow(Math.min(500, aw - 40), Math.max(420, Math.min(680, ah - 260)));
   } catch (e) {}
 }
-fit('compact');
+fit(${JSON.stringify(size)});
 window.addEventListener('message', function (e) {
   if (e.origin === ${JSON.stringify(new URL(config.publicUrl).origin)} && e.data && e.data.jobcosts === 'size') fit(e.data.size);
 });
@@ -881,10 +881,9 @@ window.addEventListener('message', function (e) {
     }
     // The window shows our page (from our own address, so everything on it works),
     // and asks ServiceM8 to make the window big enough.
-    // Opens on the compact summary; "Open full Job Costs" inside it asks for the big window.
-    const page = event.eventName === 'pick_list_open' ? 'picklist' : 'summary';
-    const url = `${config.publicUrl}/${page}?t=${encodeURIComponent(sessionToken(job.job_uuid))}`;
-    reply(windowHtml(url));
+    const pick = event.eventName === 'pick_list_open';
+    const url = `${config.publicUrl}/${pick ? 'picklist' : 'card'}?t=${encodeURIComponent(sessionToken(job.job_uuid))}`;
+    reply(windowHtml(url, pick ? 'compact' : 'full'));
   });
 
   const LOADING = '__loading__'; // details still coming from ServiceM8 (the card checks again shortly)
@@ -966,8 +965,11 @@ window.addEventListener('message', function (e) {
     renderCard(res, job, { embedded: false, select: Number(req.query.inv) || null, back });
   });
 
+  // Old links to the compact view (it's gone): the full Job Costs.
+  app.get('/summary', (req, res) => res.redirect(`/card?t=${encodeURIComponent(String(req.query.t || ''))}`));
+
   // Reports and Inbox pages (opened from the card, using the card's session).
-  for (const name of ['report', 'inbox', 'bills', 'checks', 'summary', 'prices', 'stock', 'home', 'settings', 'welcome', 'picklist', 'kits']) {
+  for (const name of ['report', 'inbox', 'bills', 'checks', 'prices', 'stock', 'home', 'settings', 'welcome', 'picklist', 'kits']) {
     app.get(`/${name}`, (req, res) => {
       const sess = sessionFrom(req.query.t);
       if (!sess) {

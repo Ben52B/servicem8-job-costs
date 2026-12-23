@@ -139,9 +139,9 @@ async function openCard(jobUUID, accountUUID = 'acc-1') {
   const { eventResponse } = await res.json();
   assert.ok(eventResponse.includes('platform.servicem8.com/sdk'));
   const src = eventResponse.match(/<iframe src="([^"]+)"/)[1];
-  assert.ok(src.startsWith('http://test/summary?t='), 'opens on the compact summary');
+  assert.ok(src.startsWith('http://test/card?t='), 'opens straight on Job Costs (no compact view)');
+  assert.match(eventResponse, /fit\("full"\)/, 'in the big window');
   const t = decodeURIComponent(src.split('t=')[1]);
-  assert.equal((await fetch(`${base}/summary?t=${encodeURIComponent(t)}`)).status, 200);
   const page = await fetch(`${base}/card?t=${encodeURIComponent(t)}`);
   assert.equal(page.status, 200);
   const boot = JSON.parse((await page.text()).match(/const BOOT = (\{.*?\});\n/)[1]);
@@ -2875,7 +2875,7 @@ test('Picking List Creator: its own ServiceM8 add-on; works from the job’s Ser
 });
 
 test('the card, report and inbox page scripts have no syntax errors', () => {
-  for (const file of ['card.html', 'report.html', 'inbox.html', 'bills.html', 'checks.html', 'summary.html', 'prices.html', 'stock.html', 'home.html', 'settings.html', 'welcome.html', 'picklist.html', 'kits.html']) {
+  for (const file of ['card.html', 'report.html', 'inbox.html', 'bills.html', 'checks.html', 'prices.html', 'stock.html', 'home.html', 'settings.html', 'welcome.html', 'picklist.html', 'kits.html']) {
     const html = fs.readFileSync(path.join(__dirname, '..', 'public', file), 'utf8');
     const js = html.split('<script>')[1].split('</script>')[0].replace('/*__BOOT__*/null', '{}');
     assert.doesNotThrow(() => new Function(js), file);
