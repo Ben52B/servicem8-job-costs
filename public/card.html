@@ -1246,7 +1246,8 @@ document.addEventListener('keydown', (e) => {
 document.addEventListener('change', async (e) => {
   const t = e.target;
   if (t.id === 'stockToggle') {
-    try { await patch('/job', { is_stock: t.checked }); toast(t.checked ? 'Marked as a stock order job' : 'Marked as a normal job'); } catch (x) { toast(x.message); }
+    try { await patch('/job', { is_stock: t.checked, job_number: (state.data.job || {}).job_number || null }); toast(t.checked ? 'Marked as a stock order job' : 'Marked as a normal job'); }
+    catch (x) { t.checked = !t.checked; alert(x.message); }
     state.selected = null; state.previewKey = null;
     return load();
   }

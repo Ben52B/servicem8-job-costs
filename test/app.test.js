@@ -2075,10 +2075,8 @@ test('a job opened from the Inbox (not its ServiceM8 button) gets its price from
   repo.saveExtraction(inv.id, { supplier_name: 'Summit', invoice_number: 'S-1', total: 3300, tax: 300, subtotal: 3000, items: [{ description: 'Door', line_total: 3300 }] });
   await post(t, `/inbox/${inv.id}/assign`, { job_number: '209231' });
   const { token } = await json(t, '/jobs/rf-b/open');
-  let j = await json(token, '/job');
-  assert.equal(j.sm8Loading, true, 'reading it from ServiceM8');
-  await new Promise((r) => setTimeout(r, 30));
-  j = await json(token, '/job');
+  // the first time, the window waits for ServiceM8 (so the number and price shown are ServiceM8's)
+  const j = await json(token, '/job');
   assert.equal(j.sm8Loading, false);
   assert.equal(j.job.quote_amount, 8000);
   assert.equal(j.totals.total, 3000, 'the invoice, ex GST');
@@ -2451,6 +2449,27 @@ test('Go to job #: only ever the job with that number, even if ServiceM8 sends b
     const ok = await fetch(`${b2}/api/jobs/find?number=${repo.getJob('job-b').job_number}`, { headers: { Authorization: 'Bearer ' + t } });
     assert.equal(ok.status, 200);
   } finally { srv.close(); }
+});
+
+test('a job saved here under the wrong number: Go to job # checks with ServiceM8, and the stock tick refuses the wrong job', async () => {
+  JOBS['wn-real'] = { jobNumber: '208364', jobTitle: '7 Cleek Crescent', clientName: 'Bluetec' };
+  JOBS['wn-new'] = { jobNumber: '208653', jobTitle: 'AGG parts', clientName: 'AGG DOORS' };
+  const t = await openCard('wn-real', 'acc-wn');
+  // the bad row: Bluetec's job saved with the AGG number (what the old lookup could leave)
+  repo.db.prepare('UPDATE jobs SET job_number = ? WHERE job_uuid = ?').run('208653', 'wn-real');
+  const found = await json(t, '/jobs/find?number=208653');
+  assert.equal(jwt.verify(found.token, 'session-secret').jobUUID, 'wn-new', 'the real 208653, not Bluetec');
+  assert.equal(repo.getJob('wn-real').job_number, '208364', 'the wrong number fixed');
+  // a window that still thinks it's 208653 but is really Bluetec's job: ticking stock changes nothing
+  repo.db.prepare('UPDATE jobs SET job_number = ? WHERE job_uuid = ?').run('208653', 'wn-real');
+  const r = await fetch(`${base}/api/job`, { method: 'PATCH', headers: { Authorization: 'Bearer ' + t, 'Content-Type': 'application/json' }, body: JSON.stringify({ is_stock: true, job_number: '208653' }) });
+  assert.equal(r.status, 409);
+  assert.match((await r.json()).error, /really job #208364/);
+  assert.equal(repo.getJob('wn-real').is_stock, false, 'not ticked');
+  // the right window ticks fine
+  const ok = await fetch(`${base}/api/job`, { method: 'PATCH', headers: { Authorization: 'Bearer ' + found.token, 'Content-Type': 'application/json' }, body: JSON.stringify({ is_stock: true, job_number: '208653' }) });
+  assert.equal(ok.status, 200);
+  assert.equal(repo.getJob('wn-new').is_stock, true);
 });
 
 test('filing a paid email in Outlook: finds Paid (or Inbox / Paid), the supplier’s folder under it (never makes one), marks read, moves', async () => {

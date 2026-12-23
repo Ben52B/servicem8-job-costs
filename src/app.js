@@ -346,8 +346,14 @@ function createApp({ config, repo, processor, fetchJobImpl = fetchJob, fetchActi
   /** A job by its number: one Job Costs knows, or else looked up in ServiceM8 (and remembered). */
   async function jobByNumber(accountUUID, number) {
     const known = repo.findJobByNumber(accountUUID, number);
-    if (known) return repo.getJob(known);
     const token = await accessTokenFor(accountUUID, eventTokens.get(accountUUID ?? null));
+    if (known) {
+      // What we have here could be out of date (a job saved under the wrong number): check it with ServiceM8 first.
+      const info = token ? await fetchJobImpl(known, token).catch(() => null) : null;
+      if (!info || !info.jobNumber || String(info.jobNumber) === String(number)) return repo.getJob(known);
+      repo.ensureJob({ jobUUID: known, accountUUID, ...(withStockFlag(info, accountUUID) || {}) }); // put the right number on it
+      fetchedAt.set(known, Date.now());
+    }
     if (!token) return null;
     const uuid = await findJobByNumberImpl(String(number), token);
     if (!uuid) return null;
@@ -886,6 +892,13 @@ window.addEventListener('message', function (e) {
   // ServiceM8 button (the Inbox's "Open job", Bills, Stock, the home page) is read again so its profit is right.
   const fetchedAt = new Map();
   const REFRESH_MS = 5 * 60 * 1000;
+  const refreshWaiters = new Map();
+  /** Resolves when a refresh of this job (started by refreshJob) has finished. */
+  const refreshDone = (jobUUID) => (sm8Notes.get(jobUUID) === LOADING ? new Promise((r) => {
+    if (!refreshWaiters.has(jobUUID)) refreshWaiters.set(jobUUID, []);
+    refreshWaiters.get(jobUUID).push(r);
+  }) : Promise.resolve());
+  const refreshFinished = (jobUUID) => { for (const r of refreshWaiters.get(jobUUID) || []) r(); refreshWaiters.delete(jobUUID); };
   function refreshJob(job, accountUUID) {
     if (!job || Date.now() - (fetchedAt.get(job.job_uuid) || 0) < REFRESH_MS || sm8Notes.get(job.job_uuid) === LOADING) return;
     fetchedAt.set(job.job_uuid, Date.now());
@@ -896,7 +909,8 @@ window.addEventListener('message', function (e) {
       if (info) repo.ensureJob({ jobUUID: job.job_uuid, accountUUID, ...(withStockFlag(info, accountUUID) || {}) });
       sm8Notes.set(job.job_uuid, info ? info.linesError || null : null);
       if (!info) fetchedAt.delete(job.job_uuid); // try again next time
-    })().catch((e) => { console.error(`Job refresh: ${e.message}`); sm8Notes.delete(job.job_uuid); fetchedAt.delete(job.job_uuid); });
+    })().catch((e) => { console.error(`Job refresh: ${e.message}`); sm8Notes.delete(job.job_uuid); fetchedAt.delete(job.job_uuid); })
+      .finally(() => refreshFinished(job.job_uuid));
   }
 
   /** Everything a click needs from ServiceM8: the job, its price, split parts, the job list. Returns the job to show. */
@@ -1297,8 +1311,12 @@ window.addEventListener('message', function (e) {
     }
     return joblines.matchLines(lines, costs, repo.jobLineFlags(job.job_uuid));
   }
-  api.get('/job', (req, res) => {
-    refreshJob(req.job, req.account);
+  api.get('/job', async (req, res) => {
+    if (!fetchedAt.has(req.job.job_uuid)) {
+      refreshJob(req.job, req.account);
+      await Promise.race([refreshDone(req.job.job_uuid), new Promise((r) => setTimeout(r, 3000))]);
+      req.job = repo.getJob(req.job.job_uuid) || req.job;
+    } else refreshJob(req.job, req.account);
     const summary = repo.getJobSummary(req.job.job_uuid);
     summary.jobLines = repo.isStockJob(req.job.job_uuid) ? null : linesCheck(req.job, summary);
     if (checker) priceCheckUnchecked(req.account, summary.invoices || []);
@@ -1322,11 +1340,22 @@ window.addEventListener('message', function (e) {
       jobs: repo.listJobs(req.account).filter((j) => j.job_uuid !== req.job.job_uuid) });
   });
 
-  api.patch('/job', (req, res) => {
+  api.patch('/job', async (req, res) => {
     const { quote_amount, is_stock } = req.body || {};
     // "This is a stock order job" switch: true / false, or null for automatic.
     if (is_stock !== undefined) {
       if (is_stock !== null && typeof is_stock !== 'boolean') return res.status(400).json({ error: 'is_stock must be true, false or null' });
+      // The window says which job number it's showing; ServiceM8 must agree before invoices are moved.
+      const shown = req.body?.job_number != null ? String(req.body.job_number).replace(/^#/, '').trim() : null;
+      if (shown) {
+        const token = await accessTokenFor(req.account, eventTokens.get(req.account ?? null));
+        const info = token ? await Promise.race([fetchJobImpl(req.job.job_uuid, token).catch(() => null), new Promise((r) => setTimeout(() => r(null), 5000))]) : null;
+        const real = (info && info.jobNumber) || req.job.job_number;
+        if (info) { repo.ensureJob({ jobUUID: req.job.job_uuid, accountUUID: req.account, ...(withStockFlag(info, req.account) || {}) }); fetchedAt.set(req.job.job_uuid, Date.now()); }
+        if (real && String(real) !== shown) {
+          return res.status(409).json({ error: `Nothing changed: this window is really job #${real} in ServiceM8, not #${shown}. Close Job Costs and open it from job #${shown} in ServiceM8.`, real_job_number: real });
+        }
+      }
       repo.setStockManual(req.job.job_uuid, is_stock);
       if (quote_amount === undefined) return res.json({ ok: true });
     }
