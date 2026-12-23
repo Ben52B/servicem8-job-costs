@@ -518,6 +518,15 @@ test('price history: one row per item from a supplier\'s invoices, ex GST, with 
   assert.deepEqual([freight.times, freight.last_price, freight.change], [1, 50, null]);
 });
 
+test('inbox search: each invoice carries its supplier, number, client, site address and references to search', async () => {
+  const t = await openCard('job-search');
+  const inv = repo.createInvoice({ accountUUID: 'acc-1', source: 'upload' });
+  repo.saveExtraction(inv.id, { supplier_name: 'Door Image', invoice_number: '00003441', customer_name: 'Clint Van Beveren', site_address: '382 North Road, Ormond VIC 3204',
+    references: ['PO 382 North Rd'], total: 110, tax: 10, subtotal: 100, items: [{ description: 'Panel', line_total: 110 }] });
+  const i = (await json(t, '/inbox')).invoices.find((x) => x.id === inv.id);
+  for (const w of ['door image', '00003441', 'clint van beveren', '382 north road, ormond', 'po 382']) assert.ok(i.search.includes(w), w);
+});
+
 test('quoted price comes from ServiceM8 and can be overridden', async () => {
   const t = await openCard('job-quote');
   assert.equal((await summary(t)).totals.quote, 5000);

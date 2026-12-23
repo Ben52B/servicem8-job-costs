@@ -281,6 +281,16 @@ function jobSuburb(address) {
   return sub || null;
 }
 
+/**
+ * What the Inbox search looks through for one invoice: supplier, invoice number, the customer and site address
+ * printed on it, its references, the email, and the job it's on or looks like (number, client, address).
+ */
+function searchText(inv, job) {
+  return [inv.supplier, inv.invoice_number, inv.customer_name, inv.site_address, parseJson(inv.refs, []).join(' '), inv.email_subject, inv.email_from, inv.file_name,
+    job && job.job_number, job && job.job_title, job && job.client_name, job && job.job_address]
+    .filter(Boolean).join(' | ').replace(/\s+/g, ' ').toLowerCase().slice(0, 2000);
+}
+
 function openDb(dataDir) {
   fs.mkdirSync(dataDir, { recursive: true });
   fs.mkdirSync(path.join(dataDir, 'files'), { recursive: true });
@@ -1456,7 +1466,7 @@ function createRepo(db, dataDir) {
       db.prepare("UPDATE invoices SET approved_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), approved_job_uuid = ? WHERE id = ?").run(jobUUID || null, invoiceId);
     },
     listRecentlyApproved(accountUUID, days = 14) {
-      return db.prepare(`SELECT invoices.*, jobs.job_number, jobs.job_title FROM invoices LEFT JOIN jobs ON jobs.job_uuid = invoices.approved_job_uuid
+      return db.prepare(`SELECT invoices.*, jobs.job_number, jobs.job_title, jobs.client_name AS job_client, jobs.job_address FROM invoices LEFT JOIN jobs ON jobs.job_uuid = invoices.approved_job_uuid
         WHERE invoices.account_uuid IS ? AND approved_at >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?) ORDER BY approved_at DESC LIMIT 30`)
         .all(accountUUID, `-${days} days`).map((i) => ({
           id: i.id, supplier: i.supplier, invoice_number: i.invoice_number, invoice_date: i.invoice_date, total: i.total, total_ex: exGst(i.total, i.tax),
@@ -1464,6 +1474,7 @@ function createRepo(db, dataDir) {
           stock_job_number: !i.approved_job_uuid && i.stock_job_uuid ? (repo.getJob(i.stock_job_uuid) || {}).job_number || null : null,
           movable: !repo.jobsOnInvoice(i.id).length || !!repo.wholeJobOf(i.id),
           file_path: i.file_path, mime_type: i.mime_type, possible_duplicate: repo.possibleDuplicate(i),
+          search: searchText(i, i.approved_job_uuid ? { job_number: i.job_number, job_title: i.job_title, client_name: i.job_client, job_address: i.job_address } : null),
         }));
     },
     /** Move a whole invoice from its job (or stock) to another job, or to stock when jobUUID is null. */
@@ -1768,7 +1779,7 @@ function createRepo(db, dataDir) {
       const allocs = repo._allocsByItem(ids);
       const byInv = new Map(ids.map((id) => [id, []]));
       for (const it of items) byInv.get(it.invoice_id).push(it);
-      const jobsById = new Map(db.prepare('SELECT job_uuid, job_number, job_title, COALESCE(stock_manual, stock_auto) AS is_stock FROM jobs WHERE account_uuid IS ?').all(accountUUID).map((j) => [j.job_uuid, j]));
+      const jobsById = new Map(db.prepare('SELECT job_uuid, job_number, job_title, client_name, job_address, COALESCE(stock_manual, stock_auto) AS is_stock FROM jobs WHERE account_uuid IS ?').all(accountUUID).map((j) => [j.job_uuid, j]));
       const firstSeen = new Map();
       const out = [];
       for (const inv of invoices.slice().reverse()) {
@@ -1794,6 +1805,7 @@ function createRepo(db, dataDir) {
           stock_job: inv.stock_job_uuid && jobsById.get(inv.stock_job_uuid)
             ? { job_uuid: inv.stock_job_uuid, job_number: jobsById.get(inv.stock_job_uuid).job_number } : null,
           left_amount: round2(left.reduce((s, l) => s + l.trace.left_amount, 0)),
+          search: searchText(inv, sj),
           suggestion: sj && untouched ? { job_uuid: sj.job_uuid, job_number: sj.job_number, job_title: sj.job_title, reason: inv.suggestion_reason, is_stock: !!sj.is_stock } : null,
           // No job found, but it reads like a restock order: suggest stock.
           looks_like_stock: !sj && untouched && !inv.kept_as_stock && inv.purchase_kind === 'stock',

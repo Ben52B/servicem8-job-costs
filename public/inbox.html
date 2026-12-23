@@ -64,6 +64,11 @@
   .sugg .why { flex: 1 1 260px; min-width: 0; } .sugg .go { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   .acts.left { justify-content: flex-start; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line2); }
   .paidbox { display: inline-flex; align-items: center; gap: 4px; font-weight: 600; white-space: nowrap; }
+  .searchbar { display: flex; align-items: center; gap: 6px; background: #fff; border: 1px solid #d6e2de; border-radius: 14px; padding: 4px 6px 4px 12px; margin: -4px 0 14px; }
+  .searchbar:focus-within { border-color: var(--brand); box-shadow: 0 0 0 3px rgba(16, 185, 129, .15); }
+  .searchbar input { flex: 1; min-width: 0; font: inherit; font-size: 14px; border: 0; outline: 0; padding: 7px 0; background: transparent; }
+  .searchbar input::-webkit-search-cancel-button { display: none; }
+  .searchbar button { border: 0; background: var(--line2, #f1f5f4); border-radius: 10px; padding: 5px 9px; cursor: pointer; font: inherit; }
 </style>
 </head>
 <body>
@@ -76,6 +81,7 @@
     <span id="outlookBar" class="muted" style="display:contents"></span>
   </div>
   <div id="importBox" hidden style="background:var(--card);border:1px solid var(--line);border-radius:16px;padding:12px 14px;margin:-4px 0 14px"></div>
+  <div class="searchbar"><span class="ico">🔍</span><input type="search" id="search" placeholder="Search invoice number, client, address, supplier or subcontractor…" autocomplete="off"><button id="searchClear" hidden title="Clear the search">✕</button></div>
   <div id="content"><div class="empty"><span class="spin"></span></div></div>
 </div>
 <div class="toast" id="toast"></div>
@@ -154,6 +160,16 @@ function dueChip(due, unpaid) {
   if (n == null || n > DUE_SOON_DAYS) return '';
   if (n < 0) return `<span class="chip due-over" title="Due ${esc(fmtDate(due))}">⚠ Overdue ${-n} day${n === -1 ? '' : 's'}</span>`;
   return `<span class="chip due-soon" title="Due ${esc(fmtDate(due))}">${n === 0 ? 'Due today' : `Due in ${n} day${n === 1 ? '' : 's'}`}</span>`;
+}
+// The search bar: every word typed must be found (supplier, invoice number, client, address, references, the email, the job).
+let query = '';
+const noZeros = (t) => t.replace(/(^|[^0-9])0+(?=[0-9])/g, '$1');
+function matches(i) {
+  const words = query.toLowerCase().replace(/[#,]/g, ' ').split(/\s+/).filter(Boolean);
+  if (!words.length) return true;
+  const hay = String(i.search || [i.supplier, i.invoice_number, i.file_name, i.email_from, i.email_subject, i.job_number, i.job_title].filter(Boolean).join(' ')).toLowerCase();
+  const hay0 = noZeros(hay);
+  return words.every((w) => hay.includes(w) || hay0.includes(noZeros(w)));
 }
 let sortBy = 'new';
 try { sortBy = localStorage.getItem('inboxSort') || 'new'; } catch (e) { /* fine */ }
@@ -368,16 +384,18 @@ function render() {
     ? `<span>Send or forward every supplier invoice to</span><code id="addr">${esc(data.inboxAddress)}</code><button data-copy>Copy</button><span class="muted">Tip: put the job number on your orders (e.g. “PO 208126”) and invoices get matched automatically.</span>`
     : (outlookStatus && outlookStatus.connected ? '' : '<span class="muted">Email-in is not set up on the server yet.</span>');
   $('#address').style.display = $('#address').innerHTML ? '' : 'none';
-  const waiting = data.invoices.filter((i) => i.untouched && !i.kept_as_stock && !done.has(i.id));
+  const allWaiting = data.invoices.filter((i) => i.untouched && !i.kept_as_stock && !done.has(i.id));
+  const waiting = allWaiting.filter(matches);
+  const pending = data.pending.filter(matches);
   if (SORTS[sortBy]) waiting.sort(SORTS[sortBy]);
   // the done ones stay where they were in the list
   const fresh = waiting.slice();
   for (const [id, x] of done) {
-    if (fresh.some((i) => i.id === id)) continue;
+    if (fresh.some((i) => i.id === id) || !matches(x.inv)) continue;
     const at = shownOrder.indexOf(id);
     fresh.splice(at < 0 ? fresh.length : Math.min(at, fresh.length), 0, { ...x.inv, _done: x });
   }
-  shownOrder = fresh.map((i) => i.id);
+  shownOrder = query ? shownOrder : fresh.map((i) => i.id);
   const stock = data.invoices.filter((i) => !(i.untouched && !i.kept_as_stock) && !i.duplicate_of);
   // Type a job number; the browser suggests matching jobs as you type.
   const jobBox = (id, other) => `<span style="display:inline-flex;gap:4px"><input id="j-${id}" list="jobList" data-job-input="${id}" placeholder="${other ? 'Other job #' : 'Job #'}" autocomplete="off"
@@ -387,12 +405,13 @@ function render() {
     style="width:110px;font:inherit;border:1px solid #d6e2de;border-radius:10px;padding:6px 8px"><button class="primary" data-move-pick="${id}" data-key="${key}">${label}</button>${stock ? `<button data-move-stock="${id}" data-key="${key}" title="Not for one job">📦 To stock</button>` : ''}</span>`;
   let h = readerBanner(data.readerWarning) + (data.statementsWaiting ? `<div class="item" style="background:#eef2ff;border-color:#c7d2fe"><div>📄 <b>${data.statementsWaiting} supplier statement${data.statementsWaiting === 1 ? '' : 's'}</b> came in and ${data.statementsWaiting === 1 ? 'is' : 'are'} being checked in Statement check (the report is there in a few minutes).</div>
     <div class="acts"><a class="btn" href="/checks?t=${encodeURIComponent(BOOT.token)}">🔎 Open Statement check</a></div></div>` : '');
-  h += `<h2 style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">Needs a job <span class="badge">${waiting.length + data.pending.length}</span>
+  h += `<h2 style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">Needs a job <span class="badge">${query ? `${waiting.length + pending.length} of ${allWaiting.length + data.pending.length}` : waiting.length + pending.length}</span>
     ${waiting.length > 1 ? `<span style="flex:1"></span><select id="sort" title="Sort" style="font:inherit;font-size:13px;font-weight:600;border:1px solid #d6e2de;border-radius:10px;padding:5px 8px;background:#fff">
       ${[['new', 'Newest in'], ['due', 'Due date (soonest)'], ['supplier', 'Supplier A–Z'], ['amount_desc', 'Amount (high to low)'], ['amount_asc', 'Amount (low to high)'], ['date', 'Invoice date (newest)'], ['job', 'Job number (low to high)'], ['job_desc', 'Job number (high to low)']]
         .map(([v, l]) => `<option value="${v}" ${sortBy === v ? 'selected' : ''}>Sort: ${l}</option>`).join('')}</select>` : ''}</h2>`;
-  if (!waiting.length && !data.pending.length && !done.size) h += '<div class="empty">✅ Nothing waiting. New invoices emailed in will show up here.</div>';
-  for (const p of data.pending) {
+  if (query && !waiting.length && !pending.length) h += `<div class="empty">Nothing waiting matches “${esc(query)}”.${allWaiting.length ? '' : ' The Inbox is empty.'}</div>`;
+  else if (!waiting.length && !pending.length && !done.size) h += '<div class="empty">✅ Nothing waiting. New invoices emailed in will show up here.</div>';
+  for (const p of pending) {
     h += `<div class="item"><div><div class="t">${esc(p.file_name || 'Invoice')} ${p.status === 'processing' ? '<span class="chip c-proc"><span class="spin"></span> Reading</span>' : '<span class="chip c-err">Couldn’t read</span>'}</div>
       <div class="sub">${esc([p.email_from, p.email_subject && '“' + p.email_subject + '”'].filter(Boolean).join(' · '))}${p.error ? ' · ' + esc(p.error) : ''}</div></div>
       <div class="acts">${p.status === 'error' ? `<button class="danger" data-del="${p.id}">Delete</button>` : ''}</div></div>`;
@@ -429,7 +448,7 @@ function render() {
         ${i.lines.length && !i.multi_jobs ? `<button data-split="${i.id}" title="One invoice for several jobs: give each job its part">✂ Split between jobs</button>` : ''}
         <span style="flex:1"></span><button class="danger" data-del="${i.id}" title="Not a cost (e.g. a remittance or a duplicate)">🗑 Delete</button></div></div>`;
   }
-  const recent = (data.recent || []).filter((r) => !done.has(r.id));
+  const recent = (data.recent || []).filter((r) => !done.has(r.id) && matches(r));
   if (recent.length) {
     h += `<h2>Recently approved <span class="muted" style="font-weight:600;font-size:12px">last 14 days – approved the wrong one? Undo puts it back above</span></h2><div class="recent">`;
     for (const r of recent) {
@@ -456,6 +475,16 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && e.target.dataset && e.target.dataset.jobInput) { e.preventDefault(); document.querySelector(`[data-assign-pick="${e.target.dataset.jobInput}"]`).click(); }
 });
 
+document.addEventListener('input', (e) => {
+  if (e.target.id !== 'search') return;
+  query = e.target.value.trim();
+  $('#searchClear').hidden = !e.target.value;
+  if (data) render();
+});
+document.getElementById('searchClear').addEventListener('click', () => {
+  const box = $('#search'); box.value = ''; query = ''; $('#searchClear').hidden = true; box.focus(); if (data) render();
+});
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && e.target.id === 'search' && e.target.value) { e.preventDefault(); $('#searchClear').click(); } });
 document.addEventListener('change', async (e) => {
   if (e.target.id === 'inboxUpload') return uploadToInbox(e.target.files);
   if (e.target.id === 'sort') { sortBy = e.target.value; try { localStorage.setItem('inboxSort', sortBy); } catch (x) { /* fine */ } shownOrder = []; return render(); }
