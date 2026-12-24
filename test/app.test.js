@@ -2490,6 +2490,31 @@ test('reading money: lines with no prices share the total by quantity; a $0 tota
   assert.match(repo.getInvoice(inv2.id).notes, /read as \$0/);
 });
 
+test('has the customer paid us: the job and every split part (A, B…), found in ServiceM8 even if never opened here', async () => {
+  JOBS['cp-main'] = { jobNumber: '209500', jobTitle: '1 Paid St', clientName: 'Smith' };
+  JOBS['cp-a'] = { jobNumber: '209500A', jobTitle: '1 Paid St' };
+  JOBS['cp-b'] = { jobNumber: '209500B', jobTitle: '1 Paid St' };
+  CLIENT_PAY['cp-main'] = { status: 'paid', invoiced: 3300, paid: 3300, owing: 0, job_status: 'Completed' };
+  CLIENT_PAY['cp-a'] = { status: 'part', invoiced: 1100, paid: 500, owing: 600, job_status: 'Completed' };
+  CLIENT_PAY['cp-b'] = { status: 'unpaid', invoiced: 550, paid: 0, owing: 550, job_status: 'Completed' };
+  const t = await openCard('cp-main', 'acc-cp');
+  assert.equal(repo.findJobByNumber('acc-cp', '209500B'), null, 'B never opened here');
+  const r = await json(t, '/job/customer-payments');
+  assert.deepEqual(r.parts.map((p) => p.job_number), ['209500', '209500A', '209500B']);
+  // 3300 + 1100 + 550 = 4950 invoiced; 3300 + 500 + 0 = 3800 paid; 0 + 600 + 550 = 1150 owing
+  assert.deepEqual([r.status, r.invoiced, r.paid, r.owing], ['part', 4950, 3800, 1150]);
+  // all paid up
+  CLIENT_PAY['cp-a'] = { status: 'paid', invoiced: 1100, paid: 1100, owing: 0 };
+  CLIENT_PAY['cp-b'] = { status: 'paid', invoiced: 550, paid: 550, owing: 0 };
+  const r2 = await json(t, '/job/customer-payments?fresh=1');
+  assert.deepEqual([r2.status, r2.invoiced, r2.paid, r2.owing], ['paid', 4950, 4950, 0]);
+  // a job with no split parts: just itself
+  JOBS['cp-solo'] = { jobNumber: '209510', jobTitle: '2 Solo St' };
+  CLIENT_PAY['cp-solo'] = { status: 'unpaid', invoiced: 2222, paid: 0, owing: 2222 };
+  const r3 = await json(await openCard('cp-solo', 'acc-cp'), '/job/customer-payments');
+  assert.deepEqual([r3.parts.length, r3.status, r3.owing], [1, 'unpaid', 2222]);
+});
+
 test('filing a paid email in Outlook: finds Paid (or Inbox / Paid), the supplier’s folder under it (never makes one), marks read, moves', async () => {
   const { fileInOutlook, sameName } = require('../src/mailfile');
   const calls = [];

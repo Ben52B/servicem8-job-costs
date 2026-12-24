@@ -58,6 +58,12 @@
   .srow select { font: inherit; font-size: 12px; font-weight: 600; border: 1px solid #d6e2de; border-radius: 8px; padding: 4px 6px; background: #fff; color: var(--ink); max-width: 220px; }
   .stock-switch { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; font-size: 12.5px; color: var(--muted); border: 1px solid #d6e2de; border-radius: 10px; padding: 6px 10px; background: #fff; cursor: pointer; }
   .stock-switch.on { background: var(--warn-soft); border-color: #fcd34d; color: #92400e; }
+  .custpay { margin: -4px 0 14px; padding: 10px 14px; border-radius: var(--radius); border: 1px solid #e5e7eb; background: #fff; display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; font-size: 14px; }
+  .custpay.paid { border-color: #86efac; background: #f0fdf4; }
+  .custpay.owing { border-color: #fca5a5; background: #fef2f2; }
+  .custpay .cp-h { font-weight: 700; }
+  .custpay .cp-part { color: #475569; font-size: 13px; }
+  .custpay button { margin-left: auto; }
   .stock-banner { margin-bottom: 14px; padding: 10px 14px; border-radius: var(--radius); background: var(--warn-soft); color: #92400e; font-weight: 600; }
 
   /* totals */
@@ -258,6 +264,7 @@
   <section id="stockBanner"></section>
   <section id="suggest"></section>
   <section class="kpis" id="kpis"></section>
+  <section id="custPay"></section>
   <section id="jobLines"></section>
   <section class="cols">
     <aside id="aside">
@@ -383,6 +390,35 @@ function dueChip(due, unpaid) {
 }
 const selectedInvoice = () => state.data?.invoices.find((i) => i.id === state.selected) || null;
 
+// Has the customer paid us (this job and its split parts)? Read from ServiceM8 after the page shows.
+let custPayFor = null;
+async function loadCustomerPay(fresh) {
+  const box = $('#custPay');
+  if (!box || !state.data || state.data.stock) { if (box) box.innerHTML = ''; return; }
+  const key = BOOT.token;
+  if (!fresh && custPayFor === key && box.innerHTML) return;
+  custPayFor = key;
+  if (!box.innerHTML) box.innerHTML = '<div class="custpay"><span class="cp-part">🧾 Checking what the customer has paid…</span></div>';
+  let r;
+  try { r = await api('/job/customer-payments' + (fresh ? '?fresh=1' : '')); } catch (e) { box.innerHTML = ''; return; }
+  const m = (x) => money(x || 0);
+  const label = { paid: '✅ Customer has paid in full', part: '🟠 Customer has paid part', unpaid: '🔴 Customer hasn’t paid yet', not_invoiced: '🧾 Not invoiced to the customer yet' };
+  if (r.status === 'no_access' || r.status === 'unknown' || r.status === 'stock') {
+    box.innerHTML = r.status === 'no_access' ? `<div class="custpay"><span class="cp-part">🧾 To see what the customer has paid, Job Costs needs permission in ServiceM8: <a href="${esc(r.approve_url)}" target="_blank" rel="noopener">Approve Job Costs again</a></span></div>` : '';
+    return;
+  }
+  const parts = r.parts || [];
+  const partLine = (p) => `<span class="cp-part">#${esc(p.job_number)}: ${p.status === 'unknown' || p.status === 'no_access' ? 'couldn’t read'
+    : p.status === 'not_invoiced' && !(p.paid > 0) ? 'not invoiced yet'
+    : `${m(p.invoiced)} invoiced · ${m(p.paid)} paid${p.owing > 0.01 ? ` · <b>${m(p.owing)} owing</b>` : ' ✓'}`}</span>`;
+  box.innerHTML = `<div class="custpay ${r.status === 'paid' ? 'paid' : r.status === 'part' || r.status === 'unpaid' ? 'owing' : ''}">
+    <span class="cp-h">${label[r.status] || '🧾 Customer invoice'}</span>
+    <span>${m(r.invoiced)} invoiced incl. GST · ${m(r.paid)} paid${r.owing > 0.01 ? ` · <b>${m(r.owing)} still to pay</b>` : ''}${parts.length > 1 ? ` <span class="cp-part">(all ${parts.length} parts)</span>` : ''}</span>
+    ${parts.length > 1 ? parts.map(partLine).join('') : ''}
+    <button class="small" data-custpay-refresh title="Read again from ServiceM8">↻</button></div>`;
+}
+document.addEventListener('click', (e) => { if (e.target.closest('[data-custpay-refresh]')) loadCustomerPay(true); });
+
 function render() {
   const j = state.data.job || {};
   const parts = state.data.splitParts || [];
@@ -407,6 +443,7 @@ function render() {
   $('[data-add]').textContent = isStock ? '＋ Add stock invoice' : '＋ Add costs';
   $('#listTitle').textContent = isStock ? 'Invoices on this order' : 'Costs on this job';
   renderSuggestions();
+  loadCustomerPay(false);
   if (isStock) renderStockKpis();
   else if (!typingIn($('#kpis'))) renderKpis();
   renderJobLines();
@@ -521,7 +558,7 @@ function renderKpis() {
   if (state.data.sm8Note && (state.data.job.quote_source !== 'manual' || /part of job/.test(state.data.sm8Note))) hero = hero.replace(/<\/div>$/, `<div class="s" style="margin-top:6px;font-size:11.5px">⚠ ${esc(state.data.sm8Note)}</div></div>`);
   $('#kpis').innerHTML = `${hero}
     <div class="kpi card"><div class="l">Costs <span style="font-weight:500">ex GST</span></div><div class="v">${money0(t.total)}</div><div class="bar">${bar}</div><div class="legend">${legend || '<span>Add costs to see them by type</span>'}</div></div>
-    <div class="kpi card"><div class="l">Paid</div><div class="v good">${money0(t.paid)}</div><div class="s">${t.outstanding > 0.004 ? `<b style="color:var(--warn)">${money(t.outstanding)}</b> still to pay` : 'Nothing to pay'} · ${t.invoiceCount} invoice${t.invoiceCount === 1 ? '' : 's'}${t.processing ? ` · <span class="spin"></span> ${t.processing} reading` : ''}</div></div>
+    <div class="kpi card"><div class="l">Paid to suppliers</div><div class="v good">${money0(t.paid)}</div><div class="s">${t.outstanding > 0.004 ? `<b style="color:var(--warn)">${money(t.outstanding)}</b> still to pay` : 'Nothing to pay'} · ${t.invoiceCount} invoice${t.invoiceCount === 1 ? '' : 's'}${t.processing ? ` · <span class="spin"></span> ${t.processing} reading` : ''}</div></div>
     <div class="kpi card"><div class="l">⚠ Screw-ups</div><div class="v ${t.mistakes > 0 ? 'bad' : ''}">${money0(t.mistakes)}</div>
       <div class="s">${t.mistakes > 0 ? `${t.mistakePct}% of costs${lost != null ? ` · cost ${lost} margin pts` : ''}<br>Without them: ${hasQuote ? `${signed(t.cleanMargin)} profit · ${t.cleanMarginPct}%` : money0(t.cleanTotal) + ' costs'}` : 'None on this job 🎉'}</div></div>`;
 }
@@ -532,7 +569,7 @@ function renderStockKpis() {
     <div class="kpi hero"><div class="l">📦 Stock bought on this order</div><div class="v">${money0(t.bought)}</div><div class="s">${t.invoiceCount} invoice${t.invoiceCount === 1 ? '' : 's'}${t.processing ? ` · <span class="spin"></span> ${t.processing} reading` : ''}</div></div>
     <div class="kpi card"><div class="l">Used on jobs</div><div class="v">${money0(t.used)}</div><div class="s">on ${t.jobs} job${t.jobs === 1 ? '' : 's'}</div></div>
     <div class="kpi card"><div class="l">Still in stock</div><div class="v warn">${money0(t.left)}</div><div class="s">available to any job</div></div>
-    <div class="kpi card"><div class="l">Paid</div><div class="v good">${money0(t.paid)}</div><div class="s">${t.outstanding > 0.004 ? `<b style="color:var(--warn)">${money(t.outstanding)}</b> still to pay` : 'Nothing to pay'}</div></div>`;
+    <div class="kpi card"><div class="l">Paid to suppliers</div><div class="v good">${money0(t.paid)}</div><div class="s">${t.outstanding > 0.004 ? `<b style="color:var(--warn)">${money(t.outstanding)}</b> still to pay` : 'Nothing to pay'}</div></div>`;
 }
 
 // ---------- What the statement checks found on this job's invoices ----------

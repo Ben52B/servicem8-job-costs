@@ -2394,6 +2394,66 @@ window.addEventListener('message', function (e) {
     };
     res.json({ ...c, file_path: undefined, jobs, payStatus, server_now: new Date().toISOString() });
   });
+  // ---------- Has the customer paid us? This job and every split part (#208364A, #208364B…), from ServiceM8 ----------
+  const custPayCache = new Map(); // job uuid → { at, value }
+  const partsProbed = new Map(); // main job number → { at, numbers }
+  async function customerPayments(accountUUID, job, { fresh = false } = {}) {
+    const token = await accessTokenFor(accountUUID, eventTokens.get(accountUUID ?? null)).catch(() => null);
+    if (!token) return { status: 'no_access', parts: [] };
+    const main = String(job.job_number || '');
+    const family = [{ job_number: main, job_uuid: job.job_uuid }];
+    // the split parts: the ones known here, and ServiceM8 asked for the next letters until one doesn't exist
+    const known = new Set(repo.splitParts(accountUUID, main));
+    let probed = partsProbed.get(main);
+    if (!probed || fresh || Date.now() - probed.at > 10 * 60 * 1000) {
+      const found = [];
+      for (const letter of 'ABCDEFGHIJ') {
+        const n = main + letter;
+        let uuid = repo.findJobByNumber(accountUUID, n);
+        if (!uuid) {
+          uuid = await findJobByNumberImpl(n, token).catch(() => null);
+          if (uuid) repo.ensureJob({ jobUUID: uuid, accountUUID, jobNumber: n });
+        }
+        if (!uuid) break;
+        found.push(n);
+      }
+      probed = { at: Date.now(), numbers: found };
+      partsProbed.set(main, probed);
+    }
+    for (const n of [...known, ...probed.numbers]) {
+      if (family.some((f) => f.job_number === n)) continue;
+      const uuid = repo.findJobByNumber(accountUUID, n);
+      if (uuid) family.push({ job_number: n, job_uuid: uuid });
+    }
+    const parts = [];
+    let noAccess = false;
+    for (const f of family) {
+      const hit = custPayCache.get(f.job_uuid);
+      let v = !fresh && hit && Date.now() - hit.at < 5 * 60 * 1000 ? hit.value : null;
+      if (!v) {
+        try { v = await jobPaymentsImpl(f.job_uuid, token); if (v.status !== 'no_access') custPayCache.set(f.job_uuid, { at: Date.now(), value: v }); }
+        catch (e) { v = { status: 'unknown', note: String(e.message).slice(0, 120) }; }
+      }
+      if (v.status === 'no_access') noAccess = true;
+      parts.push({ ...f, ...v });
+    }
+    const r2 = (x) => Math.round(x * 100) / 100;
+    const counted = parts.filter((p) => p.status !== 'no_access' && p.status !== 'unknown');
+    const invoiced = r2(counted.reduce((s, p) => s + (p.invoiced || 0), 0));
+    const paid = r2(counted.reduce((s, p) => s + (p.paid || 0), 0));
+    const owing = r2(counted.reduce((s, p) => s + (p.owing || 0), 0));
+    const status = noAccess && !counted.length ? 'no_access'
+      : !counted.length ? 'unknown'
+      : invoiced <= 0.004 ? (paid > 0.004 ? 'part' : 'not_invoiced')
+      : owing <= 0.01 ? 'paid' : paid > 0.004 ? 'part' : 'unpaid';
+    return { status, invoiced, paid, owing, parts, no_access: noAccess, approve_url: `${config.publicUrl}/servicem8/activate` };
+  }
+  api.get('/job/customer-payments', async (req, res) => {
+    if (!req.job) return res.status(400).json({ error: 'Open Job Costs from a job to see this.' });
+    if (repo.isStockJob(req.job.job_uuid)) return res.json({ status: 'stock', parts: [] });
+    res.json(await customerPayments(req.account, req.job, { fresh: req.query.fresh === '1' }));
+  });
+
   // Have the customers paid us for the jobs on this statement? (from ServiceM8: what each job was invoiced and what was paid)
   const clientPayCache = new Map(); // job → { at, value }
   api.get('/checks/:id/clients', async (req, res) => {
