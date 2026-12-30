@@ -74,6 +74,8 @@
   .jobsum { border: 1px solid var(--line); border-radius: 12px; padding: 8px 12px; margin-bottom: 8px; background: #fff; }
   .jobsum.ok { border-color: #b7ebd6; } .jobsum.bad { border-color: #fecaca; }
   .jobsum summary { cursor: pointer; padding: 2px 0; }
+  .jobsum .showcosts { font-size: 12px; color: var(--brand-dark); font-weight: 600; margin-left: 4px; }
+  .jobsum[open] .showcosts { display: none; }
   .jobsum table.t { margin: 6px 0; } .jobsum tr.onst td { background: #fffbeb; }
   .jv { margin: 6px 0; font-size: 13.5px; } .jv.ok { color: var(--brand-dark); } .jv.bad { color: #b91c1c; }
   .money { border-radius: 14px; padding: 10px 14px; margin-bottom: 10px; font-size: 13.5px; }
@@ -339,6 +341,12 @@ function renderCheck() {
         ${allUnpaid.length ? `<button data-pay="all">Mark all ${allUnpaid.length} as paid</button>` : '<span class="muted">All invoices found in Job Costs are paid.</span>'}</div></div>` + restHtml;
   loadClientPay(c.id);
 }
+const openSums = new Set(); // jobs opened in the list (kept open when it's redrawn)
+document.addEventListener('toggle', (e) => { const d = e.target; if (d.dataset && d.dataset.jobsum) { if (d.open) openSums.add(d.dataset.jobsum); else openSums.delete(d.dataset.jobsum); } }, true);
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-sums-all]'); if (!b) return;
+  document.querySelectorAll('details[data-jobsum]').forEach((d) => { d.open = b.dataset.sumsAll === '1'; });
+});
 // Each job on this statement: its costs (paid or not), the total, and what the customer was invoiced and has paid (ServiceM8)
 async function loadClientPay(id) {
   const el = () => document.getElementById('clientPay');
@@ -368,10 +376,10 @@ async function loadClientPay(id) {
     const custLine = c.status && c.status !== 'unknown' && c.status !== 'no_access'
       ? `<div><b>Customer (ServiceM8${parts.length > 1 ? `, all ${parts.length} parts` : ''}):</b> ${money(c.invoiced)} invoiced incl. GST · ${money(c.paid)} paid · <b>${c.owing > 0.01 ? money(c.owing) + ' still to pay you' : 'nothing owing'}</b></div>${partLines}`
       : '<div class="muted">Customer: couldn’t read the payments from ServiceM8.</div>';
-    return `<details class="jobsum ${j.all_clear ? 'ok' : 'bad'}">
+    return `<details class="jobsum ${j.all_clear ? 'ok' : 'bad'}" data-jobsum="${esc(j.job_number)}" ${openSums.has(String(j.job_number)) ? 'open' : ''}>
       <summary><b>#${esc(j.job_number)}</b> ${esc(j.client || '')} <span class="muted">${esc(String(j.address || '').split(',')[0])}</span> · ${custChip(c)} ${j.all_clear ? '<span class="chip v-ok">✅ All clear</span>'
           : [c.owing > 0.01 ? `<span class="chip v-problem">${money(c.owing)} owed to you</span>` : '', j.other_unpaid ? `<span class="chip v-problem">${j.other_unpaid} other bill${j.other_unpaid === 1 ? '' : 's'} unpaid</span>` : ''].join(' ')}
-        <button class="lnk" data-job="${esc(j.job_number)}" style="margin-left:6px">Open job</button></summary>
+        <span class="showcosts">▸ show costs</span> <button class="lnk" data-job="${esc(j.job_number)}" style="margin-left:6px">Open job</button></summary>
       ${verdict}
       <table class="t"><thead><tr><th>Cost</th><th>Invoice</th><th>Date</th><th class="num">This job ex GST</th><th>Paid?</th></tr></thead>
         <tbody>${rows || '<tr><td colspan="5" class="muted">No costs on this job in Job Costs.</td></tr>'}</tbody>
@@ -381,7 +389,8 @@ async function loadClientPay(id) {
   };
   const head = r.count && r.clear_count === r.count ? `✅ <b>All ${r.count} job${r.count === 1 ? '' : 's'} on this statement are clear</b>: customers paid in full, every other bill paid`
     : `👥 <b>The jobs on this statement</b> <span class="muted">– ${r.clear_count} of ${r.count} all clear (customer paid in full, every other bill paid)</span>`;
-  el().innerHTML = `<div class="panel"><h2 style="margin-bottom:8px">${head}</h2>${r.jobs.map(card).join('')}
+  el().innerHTML = `<div class="panel"><h2 style="margin-bottom:8px">${head}</h2>
+    <div style="margin-bottom:8px"><button class="small" data-sums-all="1">Show all costs</button> <button class="small" data-sums-all="0">Hide all</button></div>${r.jobs.map(card).join('')}
     ${r.no_access ? `<div style="margin-top:6px">Some customer payments couldn’t be read: Job Costs needs permission to read job payments in ServiceM8. <a href="${esc(r.approve_url)}" target="_blank" rel="noopener">Approve Job Costs again</a> (once), then reopen this report.</div>` : ''}</div>`;
 }
 
