@@ -714,7 +714,7 @@ function createApp({ config, repo, processor, fetchJobImpl = fetchJob, fetchActi
         repo.savePendingTokens(tokens);
       }
       res.type('html').send(htmlPage('Job Costs connected', `<div style="font-size:40px">✅</div><h2 style="margin:6px 0">Job Costs is connected</h2>
-        <p>${acc && acc.name ? `Connected to <b>${String(acc.name).replace(/</g, '&lt;')}</b>. ` : ''}Open any job in ServiceM8 and click <b>Job Costs</b>.</p>${diaryOk ? '' : '<p>Note: ServiceM8 didn\u2019t allow access to the job diary, so invoices won\u2019t be copied there.</p>'}<p style="color:#6b8a82">You can close this page.</p>`));
+        <p>${acc && acc.name ? `Connected to <b>${String(acc.name).replace(/</g, '&lt;')}</b>. ` : ''}Open any job in ServiceM8 and click <b>Job Costs</b>.</p>${diaryOk ? '' : '<p>Note: ServiceM8 didn\u2019t allow access to the job diary, so invoices won\u2019t be copied there.</p>'}${/read_job_payments/.test(scopeSets()[attempt]) ? '<p>✓ Customer payments can be read (Statement check and each job show what the customer has paid).</p>' : '<p>Note: ServiceM8 didn\u2019t allow reading customer payments, so what customers have paid can\u2019t be shown.</p>'}<p style="color:#6b8a82">You can close this page.</p>`));
     } catch (e) {
       console.error(`ServiceM8 connect failed: ${e.message}`);
       res.status(502).type('html').send(htmlPage('Job Costs', `<h2>Couldn't connect to ServiceM8</h2><p>${String(e.message).replace(/</g, '&lt;')}</p><p>Check SERVICEM8_APP_ID and SERVICEM8_APP_SECRET in Render, then try again.</p>`));
@@ -2446,7 +2446,9 @@ window.addEventListener('message', function (e) {
       : !counted.length ? 'unknown'
       : invoiced <= 0.004 ? (paid > 0.004 ? 'part' : 'not_invoiced')
       : owing <= 0.01 ? 'paid' : paid > 0.004 ? 'part' : 'unpaid';
-    return { status, invoiced, paid, owing, parts, no_access: noAccess, approve_url: `${config.publicUrl}/servicem8/activate` };
+    const note = (parts.find((p) => p.note) || {}).note || null;
+    if (!counted.length) console.error(`Customer payments for #${main}: ${noAccess ? 'no permission (read_job_payments)' : note || 'unknown'}`);
+    return { status, invoiced, paid, owing, parts, no_access: noAccess, note, approve_url: `${config.publicUrl}/servicem8/activate` };
   }
   api.get('/job/customer-payments', async (req, res) => {
     if (!req.job) return res.status(400).json({ error: 'Open Job Costs from a job to see this.' });

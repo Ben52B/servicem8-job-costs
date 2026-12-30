@@ -355,7 +355,8 @@ async function loadClientPay(id) {
     const issues = [];
     if (c.status === 'part' || c.status === 'unpaid') issues.push(`the customer still owes <b>${money(c.owing)}</b>`);
     if (c.status === 'not_invoiced') issues.push('the customer hasn’t been invoiced yet');
-    if (c.status === 'unknown' || c.status === 'no_access') issues.push('couldn’t read the customer’s payments');
+    if (c.status === 'no_access') issues.push(`ServiceM8 hasn’t let Job Costs read the customer’s payments – <a href="${esc(c.approve_url || r.approve_url)}" target="_blank" rel="noopener">Approve Job Costs again</a>`);
+    else if (c.status === 'unknown') issues.push(`couldn’t read the customer’s payments${c.note ? ` <span class="muted">(${esc(c.note)})</span>` : ''}`);
     if (j.other_unpaid) issues.push(`<b>${j.other_unpaid}</b> other bill${j.other_unpaid === 1 ? '' : 's'} on this job ${j.other_unpaid === 1 ? 'isn’t' : 'aren’t'} paid`);
     const verdict = j.all_clear
       ? `<div class="jv ok">✅ All clear: the customer has paid in full and every other bill is paid – only ${j.statement.length === 1 ? 'this statement’s invoice is' : 'this statement’s invoices are'} left to pay.</div>`
@@ -367,8 +368,9 @@ async function loadClientPay(id) {
     const custLine = c.status && c.status !== 'unknown' && c.status !== 'no_access'
       ? `<div><b>Customer (ServiceM8${parts.length > 1 ? `, all ${parts.length} parts` : ''}):</b> ${money(c.invoiced)} invoiced incl. GST · ${money(c.paid)} paid · <b>${c.owing > 0.01 ? money(c.owing) + ' still to pay you' : 'nothing owing'}</b></div>${partLines}`
       : '<div class="muted">Customer: couldn’t read the payments from ServiceM8.</div>';
-    return `<details class="jobsum ${j.all_clear ? 'ok' : 'bad'}" ${j.all_clear ? '' : 'open'}>
-      <summary><b>#${esc(j.job_number)}</b> ${esc(j.client || '')} <span class="muted">${esc(String(j.address || '').split(',')[0])}</span> · ${custChip(c)} ${j.all_clear ? '<span class="chip v-ok">✅ All clear</span>' : ''}
+    return `<details class="jobsum ${j.all_clear ? 'ok' : 'bad'}">
+      <summary><b>#${esc(j.job_number)}</b> ${esc(j.client || '')} <span class="muted">${esc(String(j.address || '').split(',')[0])}</span> · ${custChip(c)} ${j.all_clear ? '<span class="chip v-ok">✅ All clear</span>'
+          : [c.owing > 0.01 ? `<span class="chip v-problem">${money(c.owing)} owed to you</span>` : '', j.other_unpaid ? `<span class="chip v-problem">${j.other_unpaid} other bill${j.other_unpaid === 1 ? '' : 's'} unpaid</span>` : ''].join(' ')}
         <button class="lnk" data-job="${esc(j.job_number)}" style="margin-left:6px">Open job</button></summary>
       ${verdict}
       <table class="t"><thead><tr><th>Cost</th><th>Invoice</th><th>Date</th><th class="num">This job ex GST</th><th>Paid?</th></tr></thead>
