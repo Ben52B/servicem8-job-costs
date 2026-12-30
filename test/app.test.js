@@ -2515,6 +2515,40 @@ test('has the customer paid us: the job and every split part (A, B…), found in
   assert.deepEqual([r3.parts.length, r3.status, r3.owing], [1, 'unpaid', 2222]);
 });
 
+test('statement check, each job: its costs (paid or not, which are on the statement), the total, and what the customer paid (all split parts)', async () => {
+  JOBS['sj-main'] = { jobNumber: '209400', jobTitle: '9 Summary St, Kew', clientName: 'Nguyen' };
+  JOBS['sj-a'] = { jobNumber: '209400A', jobTitle: '9 Summary St, Kew' };
+  CLIENT_PAY['sj-main'] = { status: 'paid', invoiced: 4400, paid: 4400, owing: 0 };
+  CLIENT_PAY['sj-a'] = { status: 'paid', invoiced: 1100, paid: 1100, owing: 0 };
+  const t = await openCard('sj-main', 'acc-sj');
+  const bill = (supplier, n, total, paid) => {
+    const inv = repo.createInvoice({ accountUUID: 'acc-sj', source: 'upload' });
+    repo.saveExtraction(inv.id, { supplier_name: supplier, invoice_number: n, invoice_date: '2026-11-05', total, tax: Math.round(total / 11 * 100) / 100, subtotal: Math.round(total / 1.1 * 100) / 100, items: [{ description: 'x', line_total: total }] });
+    repo.assignWhole(inv.id, 'sj-main', {}); if (paid) repo.setInvoicePaid(inv.id, true); return repo.getInvoice(inv.id);
+  };
+  const g = bill('Gliderol', 'G1', 1100, false);       // on the statement, not paid yet
+  bill('Installer Joe', 'J7', 550, true);              // paid
+  const other = bill('Fixings Co', 'F2', 220, false);   // not paid
+  const chk = repo.createCheck('acc-sj', { fileName: 's.pdf', filePath: 'x', mimeType: 'application/pdf' });
+  repo.updateCheck(chk.id, { status: 'done', supplier: 'Gliderol', statement: { total_due: 1100, lines: [] }, matched: [
+    { reference: 'G1', date: '2026-11-05', amount: 1100, type: 'invoice', invoice: { id: g.id, supplier: 'Gliderol', invoice_number: 'G1', total: 1100 }, jobs: [{ job_number: '209400' }] }] });
+  let r = await json(t, `/checks/${chk.id}/jobs`);
+  let j = r.jobs[0];
+  assert.equal(j.job_number, '209400');
+  assert.deepEqual(j.costs.map((x) => [x.supplier, x.cost, x.paid, x.on_statement]).sort(),
+    [['Fixings Co', 200, 'unpaid', false], ['Gliderol', 1000, 'unpaid', true], ['Installer Joe', 500, 'paid', false]]);
+  // 1000 + 500 + 200 = 1700 ex GST; not paid: 1000 + 200 = 1200
+  assert.deepEqual([j.cost_total, j.cost_unpaid], [1700, 1200]);
+  // the customer: the job and its split part 209400A: 4400 + 1100 = 5500, all paid
+  assert.deepEqual([j.customer.status, j.customer.invoiced, j.customer.paid, j.customer.owing, j.customer.parts.length], ['paid', 5500, 5500, 0, 2]);
+  assert.equal(j.other_unpaid, 1, 'Fixings Co not paid');
+  assert.equal(j.all_clear, false);
+  // pay the other bill: only the statement's invoice is left – the good case
+  repo.setInvoicePaid(other.id, true);
+  r = await json(t, `/checks/${chk.id}/jobs`);
+  assert.deepEqual([r.jobs[0].all_clear, r.clear_count, r.count], [true, 1, 1]);
+});
+
 test('filing a paid email in Outlook: finds Paid (or Inbox / Paid), the supplier’s folder under it (never makes one), marks read, moves', async () => {
   const { fileInOutlook, sameName } = require('../src/mailfile');
   const calls = [];

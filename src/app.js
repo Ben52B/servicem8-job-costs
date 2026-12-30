@@ -2482,6 +2482,51 @@ window.addEventListener('message', function (e) {
       all_paid: jobs.length > 0 && jobs.every((j) => j.status === 'paid'), no_access: noAccess && jobs.some((j) => j.status === 'unknown'),
       approve_url: `${config.publicUrl}/servicem8/activate` });
   });
+  // Each job on this statement: its costs (paid or not, which are on this statement), the total,
+  // and what the customer was invoiced / has paid in ServiceM8 (the job and every split part).
+  api.get('/checks/:id/jobs', async (req, res) => {
+    const c = repo.getCheck(req.account, req.params.id);
+    if (!c) return res.status(404).json({ error: 'Not found' });
+    const r2 = (x) => Math.round(x * 100) / 100;
+    const inRange = (m) => (!c.date_from || !m.date || m.date >= c.date_from) && (!c.date_to || !m.date || m.date <= c.date_to);
+    const matched = (c.matched || []).filter(inRange);
+    // statement invoices by job (a split part's go to its main job)
+    const byMain = new Map();
+    for (const m of matched) {
+      for (const j of (m.jobs || []).filter((x) => !x.suggested)) {
+        const main = mainJobNumber(String(j.job_number)) || String(j.job_number);
+        if (!byMain.has(main)) byMain.set(main, []);
+        byMain.get(main).push({ reference: m.reference, amount: Number(m.amount) || 0, invoice_id: m.invoice ? m.invoice.id : null });
+      }
+    }
+    const jobs = [];
+    for (const [main, stmt] of [...byMain].slice(0, 40)) {
+      const uuid = repo.findJobByNumber(req.account, main) || repo.findJobByNumber(req.account, (matched.find((m) => (m.jobs || []).some((j) => (mainJobNumber(String(j.job_number)) || String(j.job_number)) === main))?.jobs || [])[0]?.job_number);
+      const job = uuid && repo.getJob(uuid);
+      if (!job) { jobs.push({ job_number: main, missing: true, statement: stmt }); continue; }
+      const sum = repo.getJobSummary(job.job_uuid);
+      const onStatement = new Set(stmt.map((x) => x.invoice_id).filter(Boolean));
+      const costs = (sum.invoices || []).filter((i) => i.status === 'ready' && !i.duplicate_of).map((i) => ({
+        invoice_id: i.id, supplier: i.supplier || i.file_name || 'Invoice', invoice_number: i.invoice_number || null, invoice_date: i.invoice_date || null,
+        cost: r2(i.job_total || 0), paid: i.payment_state, outstanding: r2(i.outstanding || 0), on_statement: onStatement.has(i.id),
+      }));
+      const customer = await customerPayments(req.account, job).catch(() => ({ status: 'unknown', parts: [] }));
+      const otherUnpaid = costs.filter((x) => !x.on_statement && x.paid !== 'paid');
+      const stmtUnpaid = costs.filter((x) => x.on_statement && x.paid !== 'paid');
+      jobs.push({
+        job_number: job.job_number, job_uuid: job.job_uuid, client: job.client_name || null, address: job.job_title || null, stock: !!sum.stock,
+        costs, cost_total: r2(costs.reduce((t, x) => t + x.cost, 0)), cost_unpaid: r2(costs.reduce((t, x) => t + (x.paid === 'paid' ? 0 : x.outstanding), 0)),
+        statement: stmt, customer,
+        other_unpaid: otherUnpaid.length, statement_unpaid: stmtUnpaid.length,
+        // the good case: the customer has paid everything, and every other bill on the job is paid (only this statement's are left)
+        all_clear: customer.status === 'paid' && !otherUnpaid.length,
+      });
+    }
+    jobs.sort((a, b) => (a.missing ? 1 : 0) - (b.missing ? 1 : 0) || (a.all_clear ? 1 : 0) - (b.all_clear ? 1 : 0) || String(b.job_number).localeCompare(String(a.job_number)));
+    const real = jobs.filter((j) => !j.missing && !j.stock);
+    res.json({ jobs, clear_count: real.filter((j) => j.all_clear).length, count: real.length,
+      no_access: real.some((j) => j.customer && j.customer.no_access), approve_url: `${config.publicUrl}/servicem8/activate` });
+  });
   api.get('/checks/:id/file', (req, res) => {
     const c = repo.getCheck(req.account, req.params.id);
     if (!c) return res.status(404).json({ error: 'Not found' });

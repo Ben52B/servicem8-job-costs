@@ -71,6 +71,11 @@
   .v-ok { background: var(--brand-soft); color: var(--brand-dark); } .v-check { background: var(--warn-soft); color: #92400e; }
   .v-problem { background: var(--bad-soft); color: var(--bad); } .v-missing { background: #f1f5f9; color: #475569; }
   .v-done { background: var(--brand-soft); color: var(--brand-dark); } .v-error { background: var(--bad-soft); color: var(--bad); } .v-reading, .v-checking { background: var(--warn-soft); color: #92400e; } .v-waiting { background: #eef2ff; color: #3730a3; }
+  .jobsum { border: 1px solid var(--line); border-radius: 12px; padding: 8px 12px; margin-bottom: 8px; background: #fff; }
+  .jobsum.ok { border-color: #b7ebd6; } .jobsum.bad { border-color: #fecaca; }
+  .jobsum summary { cursor: pointer; padding: 2px 0; }
+  .jobsum table.t { margin: 6px 0; } .jobsum tr.onst td { background: #fffbeb; }
+  .jv { margin: 6px 0; font-size: 13.5px; } .jv.ok { color: var(--brand-dark); } .jv.bad { color: #b91c1c; }
   .money { border-radius: 14px; padding: 10px 14px; margin-bottom: 10px; font-size: 13.5px; }
   .money.ok { background: var(--brand-soft); color: var(--brand-dark); border: 1px solid #b7ebd6; }
   .money.bad { background: var(--bad-soft); color: var(--bad); border: 1px solid #fecdd3; }
@@ -158,10 +163,13 @@ async function openJob(num, invoiceId) {
   const uuid = check.jobs[num];
   if (!uuid) return toast(`Job ${num} isn't in Job Costs yet`);
   // a new window, opened straight away (before waiting for the server) so the browser allows it; the report stays open here
-  const w = window.open('about:blank', '_blank');
-  const r = await api(`/jobs/${encodeURIComponent(uuid)}/open`);
-  const url = `/card?t=${encodeURIComponent(r.token)}${invoiceId ? '&inv=' + invoiceId : ''}`;
-  if (w) w.location.href = url; else location.href = url + `&back=check:${check.id}`; // no new windows (e.g. the iPhone app): this one
+  // Inside ServiceM8's window a new window comes up blank (it can't run the page): open the job here, with a way back.
+  let framed = true; try { framed = window.top !== window.self; } catch (e) { framed = true; }
+  const w = framed ? null : window.open('about:blank', '_blank');
+  let r;
+  try { r = await api(`/jobs/${encodeURIComponent(uuid)}/open`); } catch (e) { if (w) w.close(); return toast(e.message); }
+  const url = `${location.origin}/card?t=${encodeURIComponent(r.token)}${invoiceId ? '&inv=' + invoiceId : ''}`;
+  if (w) w.location.href = url; else location.href = url + `&back=check:${check.id}`; // in ServiceM8 / no new windows: this one
 }
 // Paid or not: everything on the statement paid, or what's left and what's overdue (as of today, from Job Costs)
 function payBox(ps) {
@@ -317,7 +325,7 @@ function renderCheck() {
       : `<div class="money ok">✓ Money check: ${head}. Every amount matches its invoice in Job Costs${(rc.not_in_job_costs || []).length ? ` (${rc.not_in_job_costs.length} not in Job Costs yet)` : ''}.</div>`;
     if (rc.rest) restHtml = restOfStatement(rc, c); // earlier months: at the bottom – the page is about the dates asked for
   }
-  $('#content').innerHTML = back + title + `<div id="clientPay"><div class="money" style="background:#f4f7f6">👥 Checking in ServiceM8 whether the customers have paid these jobs…</div></div>` + moneyBar + payBox(c.payStatus) + `
+  $('#content').innerHTML = back + title + `<div id="clientPay"><div class="money" style="background:#f4f7f6">👥 Getting each job’s costs and checking in ServiceM8 what the customers have paid…</div></div>` + moneyBar + payBox(c.payStatus) + `
     <div class="bottom">${linkify(r.summary || '')}</div>
     <div class="kpis"><div class="kpi"><span class="muted">Invoices</span><b>${rows.length}</b></div><div class="kpi"><span class="muted">Total inc GST</span><b>${money(total)}</b></div>
       <div class="kpi"><span class="muted">✓ OK</span><b>${count('ok')}</b></div><div class="kpi"><span class="muted">Check</span><b>${count('check')}</b></div>
@@ -325,29 +333,54 @@ function renderCheck() {
     ${r.actions && r.actions.length ? `<div class="panel"><h2>Before you pay</h2><ol class="actions">${r.actions.map((a) => `<li>${linkify(a)}</li>`).join('')}</ol></div>` : ''}
     ${r.price_list_notes ? `<div class="panel"><h2>Price list</h2><div>${linkify(r.price_list_notes)}</div>${r.suggested_rule ? suggestRule(r.suggested_rule, c.supplier) : ''}</div>`
       : r.suggested_rule ? `<div class="panel">${suggestRule(r.suggested_rule, c.supplier)}</div>` : ''}
-    <div class="panel"><h2>Each invoice <span class="muted" style="font-weight:600;font-size:12px">click a row for the details · invoice and job numbers open the job in a new window</span></h2>
+    <div class="panel"><h2>Each invoice <span class="muted" style="font-weight:600;font-size:12px">click a row for the details · invoice and job numbers open the job</span></h2>
       <table class="t"><thead><tr><th>Invoice</th><th>Date</th><th class="num">Inc GST</th><th>Job</th><th>Result</th><th>What we found</th></tr></thead><tbody>${table}</tbody></table>
       <div class="row" style="margin-top:12px">${okUnpaid.length ? `<button class="primary" data-pay="ok">✓ Mark the ${okUnpaid.length} OK invoice${okUnpaid.length === 1 ? '' : 's'} as paid</button>` : ''}
         ${allUnpaid.length ? `<button data-pay="all">Mark all ${allUnpaid.length} as paid</button>` : '<span class="muted">All invoices found in Job Costs are paid.</span>'}</div></div>` + restHtml;
   loadClientPay(c.id);
 }
-// Have the customers paid us for these jobs? (ServiceM8: what each job was invoiced, and what's been paid)
+// Each job on this statement: its costs (paid or not), the total, and what the customer was invoiced and has paid (ServiceM8)
 async function loadClientPay(id) {
   const el = () => document.getElementById('clientPay');
   let r;
-  try { r = await api(`/checks/${id}/clients`); } catch (e) { if (el()) el().innerHTML = ''; return; }
+  try { r = await api(`/checks/${id}/jobs`); } catch (e) { if (el()) el().innerHTML = ''; return; }
   if (!el() || !check || check.id !== id) return;
   if (!r.jobs.length) { el().innerHTML = ''; return; }
-  const chip = (j) => ({ paid: '<span class="chip v-ok">✓ Paid in full</span>', part: '<span class="chip v-check">Part paid</span>', unpaid: '<span class="chip v-problem">Not paid</span>',
-    not_invoiced: '<span class="chip v-waiting">Not invoiced yet</span>' })[j.status] || '<span class="chip">Unknown</span>';
-  const row = (j) => `<li><button class="lnk" data-job="${esc(j.job_number)}">#${esc(j.job_number)}</button>${j.client ? ' ' + esc(j.client) : ''} · ${chip(j)}
-    ${j.status === 'part' || j.status === 'unpaid' ? ` <b>${money(j.owing)} owing</b> <span class="muted">(invoiced ${money(j.invoiced)}, paid ${money(j.paid)})</span>` : j.status === 'paid' ? ` <span class="muted">${money(j.paid)}</span>` : ''}</li>`;
-  const order = { unpaid: 0, part: 1, not_invoiced: 2, unknown: 3, paid: 4 };
-  const jobs = r.jobs.slice().sort((a, b) => (order[a.status] ?? 3) - (order[b.status] ?? 3));
-  const head = r.all_paid ? `✅ <b>All ${r.jobs.length} job${r.jobs.length === 1 ? '' : 's'} on this statement ${r.jobs.length === 1 ? 'is' : 'are'} paid in full by the customer${r.jobs.length === 1 ? '' : 's'}</b>`
-    : r.owing_count ? `👥 <b>Customers still owe ${money(r.owing_total)} on ${r.owing_count} job${r.owing_count === 1 ? '' : 's'}</b>` : '👥 <b>Customer payments for these jobs</b>';
-  el().innerHTML = `<div class="money ${r.all_paid ? 'ok' : r.owing_count ? 'bad' : ''}">${head}<ul>${jobs.map(row).join('')}</ul>
-    ${r.no_access ? `<div style="margin-top:6px">Some jobs couldn\u2019t be checked: Job Costs needs permission to read job payments in ServiceM8. <a href="${esc(r.approve_url)}" target="_blank" rel="noopener">Approve Job Costs again</a> (once), then reopen this report.</div>` : ''}</div>`;
+  const custChip = (c) => ({ paid: '<span class="chip v-ok">✓ Customer paid in full</span>', part: '<span class="chip v-check">Customer part paid</span>',
+    unpaid: '<span class="chip v-problem">Customer hasn’t paid</span>', not_invoiced: '<span class="chip v-waiting">Not invoiced to the customer yet</span>' })[c && c.status] || '<span class="chip">Customer payment unknown</span>';
+  const paidChip = (x) => x.paid === 'paid' ? '<span class="chip v-ok">✓ Paid</span>' : x.paid === 'part' ? '<span class="chip v-check">Part paid</span>' : '<span class="chip v-problem">Not paid</span>';
+  const card = (j) => {
+    if (j.missing) return `<details class="jobsum"><summary><b>#${esc(j.job_number)}</b> <span class="muted">– not in Job Costs yet (open it once from ServiceM8)</span></summary></details>`;
+    const c = j.customer || {};
+    const issues = [];
+    if (c.status === 'part' || c.status === 'unpaid') issues.push(`the customer still owes <b>${money(c.owing)}</b>`);
+    if (c.status === 'not_invoiced') issues.push('the customer hasn’t been invoiced yet');
+    if (c.status === 'unknown' || c.status === 'no_access') issues.push('couldn’t read the customer’s payments');
+    if (j.other_unpaid) issues.push(`<b>${j.other_unpaid}</b> other bill${j.other_unpaid === 1 ? '' : 's'} on this job ${j.other_unpaid === 1 ? 'isn’t' : 'aren’t'} paid`);
+    const verdict = j.all_clear
+      ? `<div class="jv ok">✅ All clear: the customer has paid in full and every other bill is paid – only ${j.statement.length === 1 ? 'this statement’s invoice is' : 'this statement’s invoices are'} left to pay.</div>`
+      : `<div class="jv bad">⚠ ${issues.join(' · ') || 'check this job'}</div>`;
+    const rows = j.costs.map((x) => `<tr class="${x.on_statement ? 'onst' : ''}"><td>${esc(x.supplier)}${x.on_statement ? ' <span class="chip v-waiting" title="On this statement">📄 this statement</span>' : ''}</td>
+      <td>${x.invoice_number ? '#' + esc(x.invoice_number) : ''}</td><td>${x.invoice_date ? esc(fmtDate(x.invoice_date)) : ''}</td><td class="num">${money(x.cost)}</td><td>${paidChip(x)}</td></tr>`).join('');
+    const parts = (c.parts || []);
+    const partLines = parts.length > 1 ? `<div class="muted" style="margin-top:4px">${parts.map((p) => `#${esc(p.job_number)}: ${p.status === 'not_invoiced' && !(p.paid > 0) ? 'not invoiced yet' : `${money(p.invoiced)} invoiced · ${money(p.paid)} paid${p.owing > 0.01 ? ` · <b>${money(p.owing)} owing</b>` : ' ✓'}`}`).join(' &nbsp;·&nbsp; ')}</div>` : '';
+    const custLine = c.status && c.status !== 'unknown' && c.status !== 'no_access'
+      ? `<div><b>Customer (ServiceM8${parts.length > 1 ? `, all ${parts.length} parts` : ''}):</b> ${money(c.invoiced)} invoiced incl. GST · ${money(c.paid)} paid · <b>${c.owing > 0.01 ? money(c.owing) + ' still to pay you' : 'nothing owing'}</b></div>${partLines}`
+      : '<div class="muted">Customer: couldn’t read the payments from ServiceM8.</div>';
+    return `<details class="jobsum ${j.all_clear ? 'ok' : 'bad'}" ${j.all_clear ? '' : 'open'}>
+      <summary><b>#${esc(j.job_number)}</b> ${esc(j.client || '')} <span class="muted">${esc(String(j.address || '').split(',')[0])}</span> · ${custChip(c)} ${j.all_clear ? '<span class="chip v-ok">✅ All clear</span>' : ''}
+        <button class="lnk" data-job="${esc(j.job_number)}" style="margin-left:6px">Open job</button></summary>
+      ${verdict}
+      <table class="t"><thead><tr><th>Cost</th><th>Invoice</th><th>Date</th><th class="num">This job ex GST</th><th>Paid?</th></tr></thead>
+        <tbody>${rows || '<tr><td colspan="5" class="muted">No costs on this job in Job Costs.</td></tr>'}</tbody>
+        <tfoot><tr><td colspan="3"><b>Total costs</b>${j.cost_unpaid > 0.004 ? ` <span class="muted">· ${money(j.cost_unpaid)} not paid yet</span>` : ''}</td><td class="num"><b>${money(j.cost_total)}</b></td><td></td></tr></tfoot></table>
+      ${custLine}
+    </details>`;
+  };
+  const head = r.count && r.clear_count === r.count ? `✅ <b>All ${r.count} job${r.count === 1 ? '' : 's'} on this statement are clear</b>: customers paid in full, every other bill paid`
+    : `👥 <b>The jobs on this statement</b> <span class="muted">– ${r.clear_count} of ${r.count} all clear (customer paid in full, every other bill paid)</span>`;
+  el().innerHTML = `<div class="panel"><h2 style="margin-bottom:8px">${head}</h2>${r.jobs.map(card).join('')}
+    ${r.no_access ? `<div style="margin-top:6px">Some customer payments couldn’t be read: Job Costs needs permission to read job payments in ServiceM8. <a href="${esc(r.approve_url)}" target="_blank" rel="noopener">Approve Job Costs again</a> (once), then reopen this report.</div>` : ''}</div>`;
 }
 
 async function loadHome() {
@@ -396,7 +429,7 @@ document.addEventListener('click', async (e) => {
     }
     if (d.ref) { e.stopPropagation(); return openRef(d.ref); }
     if (d.invId) { e.stopPropagation(); return window.open(`/viewer.html?id=${d.invId}&t=${T}&name=${encodeURIComponent(d.name || '')}`, '_blank'); }
-    if (d.job) { e.stopPropagation(); return openJob(d.job, Number(d.inv) || null); }
+    if (d.job) { e.stopPropagation(); e.preventDefault(); return openJob(d.job, Number(d.inv) || null); }
     if (d.toggle) { open.has(d.toggle) ? open.delete(d.toggle) : open.add(d.toggle); return renderCheck(); }
     if (d.openCheck) return loadCheck(d.openCheck);
     if (d.home !== undefined) return loadHome();
