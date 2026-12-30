@@ -71,6 +71,9 @@
   .v-ok { background: var(--brand-soft); color: var(--brand-dark); } .v-check { background: var(--warn-soft); color: #92400e; }
   .v-problem { background: var(--bad-soft); color: var(--bad); } .v-missing { background: #f1f5f9; color: #475569; }
   .v-done { background: var(--brand-soft); color: var(--brand-dark); } .v-error { background: var(--bad-soft); color: var(--bad); } .v-reading, .v-checking { background: var(--warn-soft); color: #92400e; } .v-waiting { background: #eef2ff; color: #3730a3; }
+  .loadingbox { display: flex; gap: 14px; align-items: center; background: #eff6ff; border-color: #bfdbfe; color: #1e3a8a; font-size: 14.5px; }
+  .spin.big { width: 26px; height: 26px; border-width: 3px; flex: none; color: #2563eb; }
+  .permbox { background: #fef3c7; border: 1px solid #fde68a; border-radius: 12px; padding: 10px 14px; margin-bottom: 10px; font-size: 13.5px; }
   .jobsum { border: 1px solid var(--line); border-radius: 12px; padding: 8px 12px; margin-bottom: 8px; background: #fff; }
   .jobsum.ok { border-color: #b7ebd6; } .jobsum.bad { border-color: #fecaca; }
   .jobsum summary { cursor: pointer; padding: 2px 0; }
@@ -327,7 +330,7 @@ function renderCheck() {
       : `<div class="money ok">✓ Money check: ${head}. Every amount matches its invoice in Job Costs${(rc.not_in_job_costs || []).length ? ` (${rc.not_in_job_costs.length} not in Job Costs yet)` : ''}.</div>`;
     if (rc.rest) restHtml = restOfStatement(rc, c); // earlier months: at the bottom – the page is about the dates asked for
   }
-  $('#content').innerHTML = back + title + `<div id="clientPay"><div class="money" style="background:#f4f7f6">👥 Getting each job’s costs and checking in ServiceM8 what the customers have paid…</div></div>` + moneyBar + payBox(c.payStatus) + `
+  $('#content').innerHTML = back + title + `<div id="clientPay"><div class="panel loadingbox"><span class="spin big"></span><div><b>Working on the jobs on this statement…</b><div class="muted">Getting each job’s costs, and asking ServiceM8 what each customer has paid (including split parts). This can take up to a minute for a long statement.</div></div></div></div>` + moneyBar + payBox(c.payStatus) + `
     <div class="bottom">${linkify(r.summary || '')}</div>
     <div class="kpis"><div class="kpi"><span class="muted">Invoices</span><b>${rows.length}</b></div><div class="kpi"><span class="muted">Total inc GST</span><b>${money(total)}</b></div>
       <div class="kpi"><span class="muted">✓ OK</span><b>${count('ok')}</b></div><div class="kpi"><span class="muted">Check</span><b>${count('check')}</b></div>
@@ -363,7 +366,7 @@ async function loadClientPay(id) {
     const issues = [];
     if (c.status === 'part' || c.status === 'unpaid') issues.push(`the customer still owes <b>${money(c.owing)}</b>`);
     if (c.status === 'not_invoiced') issues.push('the customer hasn’t been invoiced yet');
-    if (c.status === 'no_access') issues.push(`ServiceM8 hasn’t let Job Costs read the customer’s payments – <a href="${esc(c.approve_url || r.approve_url)}" target="_blank" rel="noopener">Approve Job Costs again</a>`);
+    if (c.status === 'no_access') issues.push('customer payments can’t be read yet (see the yellow box above)');
     else if (c.status === 'unknown') issues.push(`couldn’t read the customer’s payments${c.note ? ` <span class="muted">(${esc(c.note)})</span>` : ''}`);
     if (j.other_unpaid) issues.push(`<b>${j.other_unpaid}</b> other bill${j.other_unpaid === 1 ? '' : 's'} on this job ${j.other_unpaid === 1 ? 'isn’t' : 'aren’t'} paid`);
     const verdict = j.all_clear
@@ -389,9 +392,14 @@ async function loadClientPay(id) {
   };
   const head = r.count && r.clear_count === r.count ? `✅ <b>All ${r.count} job${r.count === 1 ? '' : 's'} on this statement are clear</b>: customers paid in full, every other bill paid`
     : `👥 <b>The jobs on this statement</b> <span class="muted">– ${r.clear_count} of ${r.count} all clear (customer paid in full, every other bill paid)</span>`;
-  el().innerHTML = `<div class="panel"><h2 style="margin-bottom:8px">${head}</h2>
-    <div style="margin-bottom:8px"><button class="small" data-sums-all="1">Show all costs</button> <button class="small" data-sums-all="0">Hide all</button></div>${r.jobs.map(card).join('')}
-    ${r.no_access ? `<div style="margin-top:6px">Some customer payments couldn’t be read: Job Costs needs permission to read job payments in ServiceM8. <a href="${esc(r.approve_url)}" target="_blank" rel="noopener">Approve Job Costs again</a> (once), then reopen this report.</div>` : ''}</div>`;
+  const pm = r.permission || {};
+  const permBox = !r.no_access ? '' : `<div class="permbox">⚠ <b>ServiceM8 isn’t letting Job Costs read what customers have paid.</b><br>${
+    !pm.asking ? 'Job Costs isn’t asking ServiceM8 for it: in <b>Render → Environment</b>, <b>SERVICEM8_SCOPES</b> is missing <b>read_job_payments</b>. Add it (or delete SERVICEM8_SCOPES to use the default), Save and deploy, then approve again.'
+    : pm.approved_at && pm.approved_payments === false ? `Your last approval (${esc(fmtDate(pm.approved_at))}) didn’t include customer payments: ServiceM8 refused that permission. Check the add-on’s permissions in the ServiceM8 developer settings allow <b>read_job_payments</b>, then <a href="${esc(r.approve_url)}" target="_blank" rel="noopener">approve again</a>.`
+    : pm.approved_at && pm.approved_payments ? `Your last approval (${esc(fmtDate(pm.approved_at))}) did include it, but ServiceM8 still refuses. <a href="${esc(r.approve_url)}" target="_blank" rel="noopener">Approve Job Costs again</a> once more; if it still says this, tell support.`
+    : `<a href="${esc(r.approve_url)}" target="_blank" rel="noopener">Approve Job Costs again</a> (once). When it says “Job Costs is connected”, check it says <b>customer payments can be read</b>, then reopen this report.`}</div>`;
+  el().innerHTML = `<div class="panel"><h2 style="margin-bottom:8px">${head}</h2>${permBox}
+    <div style="margin-bottom:8px"><button class="small" data-sums-all="1">Show all costs</button> <button class="small" data-sums-all="0">Hide all</button></div>${r.jobs.map(card).join('')}</div>`;
 }
 
 async function loadHome() {

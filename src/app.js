@@ -708,6 +708,8 @@ function createApp({ config, repo, processor, fetchJobImpl = fetchJob, fetchActi
       const acc = await oauth.fetchAccount(tokens.accessToken);
       if (acc) {
         repo.saveTokens(acc.accountUUID, tokens);
+        // what this approval allowed (shown when something can't be read)
+        repo.saveSettings(acc.accountUUID, { granted_scopes: scopeSets()[attempt], granted_at: new Date().toISOString(), asked_scopes: scopeSets()[0] });
         await syncJobs(acc.accountUUID, tokens.accessToken, { force: true }).catch(() => {});
       } else {
         // Couldn't tell which account: keep it until the first Job Costs click says.
@@ -2397,9 +2399,15 @@ window.addEventListener('message', function (e) {
   // ---------- Has the customer paid us? This job and every split part (#208364A, #208364B…), from ServiceM8 ----------
   const custPayCache = new Map(); // job uuid → { at, value }
   const partsProbed = new Map(); // main job number → { at, numbers }
+  /** Why customer payments can't be read: is Job Costs asking for it, and what did the last approval allow? */
+  function permissionInfo(accountUUID) {
+    const st = settingsFor(accountUUID);
+    return { asking: /\bread_job_payments\b/.test(config.servicem8Scopes), approved_at: st.granted_at || null,
+      approved_payments: st.granted_scopes ? /\bread_job_payments\b/.test(st.granted_scopes) : null };
+  }
   async function customerPayments(accountUUID, job, { fresh = false } = {}) {
     const token = await accessTokenFor(accountUUID, eventTokens.get(accountUUID ?? null)).catch(() => null);
-    if (!token) return { status: 'no_access', parts: [] };
+    if (!token) return { status: 'no_access', parts: [], no_access: true, approve_url: `${config.publicUrl}/servicem8/activate`, permission: permissionInfo(accountUUID) };
     const main = String(job.job_number || '');
     const family = [{ job_number: main, job_uuid: job.job_uuid }];
     // the split parts: the ones known here, and ServiceM8 asked for the next letters until one doesn't exist
@@ -2448,7 +2456,7 @@ window.addEventListener('message', function (e) {
       : owing <= 0.01 ? 'paid' : paid > 0.004 ? 'part' : 'unpaid';
     const note = (parts.find((p) => p.note) || {}).note || null;
     if (!counted.length) console.error(`Customer payments for #${main}: ${noAccess ? 'no permission (read_job_payments)' : note || 'unknown'}`);
-    return { status, invoiced, paid, owing, parts, no_access: noAccess, note, approve_url: `${config.publicUrl}/servicem8/activate` };
+    return { status, invoiced, paid, owing, parts, no_access: noAccess, note, approve_url: `${config.publicUrl}/servicem8/activate`, ...(noAccess ? { permission: permissionInfo(accountUUID) } : {}) };
   }
   api.get('/job/customer-payments', async (req, res) => {
     if (!req.job) return res.status(400).json({ error: 'Open Job Costs from a job to see this.' });
@@ -2527,7 +2535,7 @@ window.addEventListener('message', function (e) {
     jobs.sort((a, b) => (a.missing ? 1 : 0) - (b.missing ? 1 : 0) || (a.all_clear ? 1 : 0) - (b.all_clear ? 1 : 0) || String(b.job_number).localeCompare(String(a.job_number)));
     const real = jobs.filter((j) => !j.missing && !j.stock);
     res.json({ jobs, clear_count: real.filter((j) => j.all_clear).length, count: real.length,
-      no_access: real.some((j) => j.customer && j.customer.no_access), approve_url: `${config.publicUrl}/servicem8/activate` });
+      no_access: real.some((j) => j.customer && j.customer.no_access), permission: permissionInfo(req.account), approve_url: `${config.publicUrl}/servicem8/activate` });
   });
   api.get('/checks/:id/file', (req, res) => {
     const c = repo.getCheck(req.account, req.params.id);
