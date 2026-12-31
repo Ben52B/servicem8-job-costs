@@ -2042,7 +2042,7 @@ window.addEventListener('message', function (e) {
     !/^\d{6}$/.test(String(st.pay_apca_id || '')) && 'your bank’s Direct Entry user ID'].filter(Boolean);
   const sameBank = (a, b) => !!a && !!b && aba.normBsb(a.bsb) === aba.normBsb(b.bsb) && aba.normAccount(a.account_number) === aba.normAccount(b.account_number);
   /** Everything about paying one invoice: amount, reference, where the money goes, and anything that stops it. */
-  function payPlan(inv, accountUUID, st) {
+  function payPlan(inv, accountUUID, st, stmt = null) {
     const jobs = repo.jobsOnInvoice(inv.id);
     const items = repo.db.prepare('SELECT paid FROM items WHERE invoice_id = ?').all(inv.id);
     const paidState = !items.length ? 'unpaid' : items.every((i) => i.paid) ? 'paid' : items.some((i) => i.paid) ? 'part' : 'unpaid';
@@ -2072,6 +2072,7 @@ window.addEventListener('message', function (e) {
     else if (paidState === 'paid') plan.blocked = 'Already paid';
     else if (paidState === 'part') plan.blocked = 'Part of it is marked paid already – pay this one in your banking';
     else if (twin && twin.paid) plan.blocked = 'The same invoice was already paid (another copy)';
+    else if (inv.total < 0 && stmt && stmt.invoice_ids.includes(inv.id)) { plan.credit = true; plan.check = 'credit'; return plan; } // taken off the statement's payment
     else if (!(inv.total > 0)) plan.blocked = inv.total < 0 ? 'It’s a credit note – nothing to pay' : 'No amount to pay';
     else if (plan.check === 'mismatch') plan.blocked = 'The bank details on this invoice are DIFFERENT from the ones you paid this supplier before';
     else if (!payee) plan.blocked = inv.bpay_biller ? 'It’s paid by BPAY – pay it in your banking' : 'No bank details for this supplier yet – enter them';
@@ -2079,13 +2080,26 @@ window.addEventListener('message', function (e) {
     if (!inv.invoice_number) plan.warnings.push('No invoice number on it');
     return plan;
   }
+  /** The plans for paying (part of) a statement: its credit notes take the payee of its invoices, and are only paid along with them. */
+  function statementPlans(plans) {
+    const pay = plans.filter((p) => !p.credit && !p.blocked);
+    for (const c of plans.filter((p) => p.credit)) {
+      c.payee = pay.length ? pay[0].payee : null;
+      if (!pay.length) c.blocked = 'A credit note is only taken off when invoices are paid with it';
+    }
+    const net = plans.filter((p) => !p.blocked).reduce((x, p) => x + p.amount_cents, 0);
+    if (pay.length && net <= 0) for (const p of plans) if (!p.blocked) p.blocked = 'The credit notes come to more than the invoices – nothing to pay';
+    return plans;
+  }
   const payInvoices = (req, ids) => ids.map(Number).filter(Number.isInteger).slice(0, 200).map((id) => repo.getInvoice(id))
     .filter((inv) => inv && (inv.account_uuid ?? null) === req.account);
   api.get('/pay/preview', (req, res) => {
     const st = settingsFor(req.account);
     const invs = payInvoices(req, String(req.query.ids || '').split(','));
     if (!invs.length) return res.status(404).json({ error: 'Invoice not found' });
-    const plans = invs.map((inv) => payPlan(inv, req.account, st));
+    const stmt = req.query.statement ? repo.getSupplierStatement(req.account, req.query.statement) : null;
+    let plans = invs.map((inv) => payPlan(inv, req.account, st, stmt));
+    if (stmt) plans = statementPlans(plans);
     const ok = plans.filter((p) => !p.blocked);
     res.json({ confirmFolder: st.pay_confirm_folder !== false, mode: st.pay_mode === 'file' ? 'file' : 'manual', payer: { ...payerOf(st), missing: st.pay_mode === 'file' ? payerMissing(st) : [], bankName: PAY_BANKS[st.pay_bank] }, folder: st.pay_folder, moveEmail: st.pay_move_email,
       plans, total: ok.reduce((s, p) => s + p.amount_cents, 0) / 100, count: ok.length });
@@ -2114,7 +2128,12 @@ window.addEventListener('message', function (e) {
     if (missing.length) return res.status(400).json({ error: `Fill in ${missing.join(', ')} in Settings → Paying suppliers first` });
     const invs = payInvoices(req, Array.isArray(req.body?.ids) ? req.body.ids : []);
     if (!invs.length) return res.status(400).json({ error: 'Nothing to pay' });
-    const plans = invs.map((inv) => payPlan(inv, req.account, st));
+    // paying one of our statements: one payment for all its invoices (less its credit notes), with the statement's reference
+    const stmt = req.body?.statement_id ? repo.getSupplierStatement(req.account, req.body.statement_id) : null;
+    if (req.body?.statement_id && !stmt) return res.status(404).json({ error: 'Statement not found' });
+    if (stmt && !invs.every((i) => stmt.invoice_ids.includes(i.id))) return res.status(400).json({ error: 'Those invoices aren’t all on this statement' });
+    let plans = invs.map((inv) => payPlan(inv, req.account, st, stmt));
+    if (stmt) plans = statementPlans(plans);
     const stopped = plans.filter((p) => p.blocked);
     if (stopped.length) return res.status(409).json({ error: `Not paid – ${stopped.map((p) => `${p.supplier || 'invoice'} ${p.invoice_number || ''}: ${p.blocked}`).join('; ')}` });
     // what was confirmed must still be what gets paid (the amount and the account)
@@ -2127,20 +2146,16 @@ window.addEventListener('message', function (e) {
     }
     const lines = plans.map((p) => ({ invoice_id: p.id, amount_cents: p.amount_cents, reference: p.reference, bsb: aba.normBsb(p.payee.bsb),
       account_number: aba.normAccount(p.payee.account_number), account_name: p.payee.account_name || p.supplier }));
-    // paying one of our statements: one payment for all its invoices, with the statement's reference
-    const stmt = req.body?.statement_id ? repo.getSupplierStatement(req.account, req.body.statement_id) : null;
-    if (req.body?.statement_id && !stmt) return res.status(404).json({ error: 'Statement not found' });
     if (stmt) {
-      if (!lines.every((l) => stmt.invoice_ids.includes(l.invoice_id))) return res.status(400).json({ error: 'Those invoices aren’t all on this statement' });
       if (new Set(lines.map((l) => `${l.bsb} ${l.account_number}`)).size > 1) return res.status(409).json({ error: 'The invoices on this statement aren’t all paid to the same bank account – pay them one by one from Bills', changed: true });
       for (const l of lines) l.reference = `STATEMENT ${stmt.number}`;
     }
-    const bankLines = stmt && lines.length ? [{ ...lines[0], amount_cents: lines.reduce((x, l) => x + l.amount_cents, 0) }] : lines;
+    const bankLines = stmt && lines.length ? [{ ...lines.find((l) => l.amount_cents > 0), amount_cents: lines.reduce((x, l) => x + l.amount_cents, 0) }] : lines;
     let file = '';
     if (fileMode) try { file = aba.buildAba({ payer: payerOf(st), lines: bankLines.map((l) => ({ bsb: l.bsb, account: l.account_number, name: l.account_name, amountCents: l.amount_cents, reference: l.reference })) }); }
     catch (e) { return res.status(400).json({ error: e.message }); }
     // the first payment to a supplier saves their bank details (from then on they're checked against every invoice)
-    for (const p of plans) if (p.payee.from === 'invoice') repo.savePayee(req.account, p.supplier, p.payee);
+    for (const p of plans) if (!p.credit && p.payee.from === 'invoice') repo.savePayee(req.account, p.supplier, p.payee);
     const id = repo.recordPayment(req.account, { aba: file, lines });
     const chosen = {};
     for (const [k, v] of Object.entries(req.body?.folders || {})) {
@@ -2297,6 +2312,7 @@ window.addEventListener('message', function (e) {
   // Same supplier however it's written on the invoices ("Fine Tuned Garage Doors Pty Ltd" = "Fine Tuned Garage Doors")
   const supplierKey = (s) => String(s || '').toLowerCase().replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ')
     .replace(/\b(pty|ltd|limited|p l|the|co|inc|australia|aust|group)\b/g, ' ').replace(/\s+/g, ' ').trim();
+  const aud = (n) => (Number(n) || 0).toLocaleString('en-AU', { style: 'currency', currency: 'AUD' });
   const invDay = (i) => String(i.invoice_date || i.created_at || '').slice(0, 10);
   /** Each invoice's paid state: 'paid' | 'part' | 'unpaid' (and when it was paid). */
   function paidStates(ids) {
@@ -2324,7 +2340,9 @@ window.addEventListener('message', function (e) {
     if (status === 'paid' && !st.paid_at) { st.paid_at = rows.map((r) => r.paid_at).filter(Boolean).sort().pop() || new Date().toISOString(); repo.setSupplierStatementPaid(accountUUID, st.id, st.paid_at); }
     if (status !== 'paid' && st.paid_at) { st.paid_at = null; repo.setSupplierStatementPaid(accountUUID, st.id, null); } // marked unpaid again
     const sum = (arr, k) => Math.round(arr.reduce((x, r) => x + (Number(r[k]) || 0), 0) * 100) / 100;
-    return { id: st.id, number: st.number, reference: `STATEMENT ${st.number}`, supplier: st.supplier, date_from: st.date_from, date_to: st.date_to, unpaid_only: !!st.unpaid_only,
+    const credits = rows.filter((r) => r.total < 0);
+    return { invoices_total: sum(rows.filter((r) => r.total > 0), 'total'), credits_total: sum(credits, 'total'), credit_count: credits.length,
+      id: st.id, number: st.number, reference: `STATEMENT ${st.number}`, supplier: st.supplier, date_from: st.date_from, date_to: st.date_to, unpaid_only: !!st.unpaid_only,
       created_at: st.created_at, paid_at: st.paid_at, status, invoices: rows, total: sum(rows, 'total'), total_ex: sum(rows, 'total_ex'),
       to_pay: sum(unpaid, 'total'), count: rows.length, unpaid_count: unpaid.length };
   }
@@ -2369,24 +2387,29 @@ window.addEventListener('message', function (e) {
     for (const i of mine) { const tw = repo.twinOf(i, mine); if (tw && (tw.paid || tw.id < i.id)) copyOf.set(i.id, tw); }
     const rows = mine.filter((i) => !copyOf.has(i.id)).map((i) => invRow(i, states, openOn)).sort((a, b) => a.invoice_date.localeCompare(b.invoice_date) || a.id - b.id);
     const inRange = (r) => (!from || r.invoice_date >= from) && (!to || r.invoice_date <= to);
-    const fits = (r) => r.total > 0 && (!unpaidOnly || r.paid !== 'paid');
+    const fits = (r) => (r.total > 0 && (!unpaidOnly || r.paid !== 'paid')) || (r.total < 0 && r.paid !== 'paid'); // credit notes: while not used yet
     res.json({
       invoices: rows.filter((r) => inRange(r) && fits(r)),
       // unpaid ones left out by the dates (e.g. last month's that are still owing)
       older_unpaid: rows.filter((r) => !inRange(r) && r.total > 0 && r.paid !== 'paid').length,
-      credits: rows.filter((r) => inRange(r) && r.total < 0 && r.paid !== 'paid'),
+      older_credits: rows.filter((r) => !inRange(r) && r.total < 0 && r.paid !== 'paid').length,
     });
   });
   api.post('/statements', (req, res) => {
     const ids = [...new Set((Array.isArray(req.body?.ids) ? req.body.ids : []).map(Number).filter(Number.isInteger))].slice(0, 300);
     if (!ids.length) return res.status(400).json({ error: 'Tick at least one invoice' });
-    const invs = ids.map((id) => repo.getInvoice(id)).filter((i) => i && (i.account_uuid ?? null) === req.account && i.status === 'ready' && i.total > 0);
-    if (invs.length !== ids.length) return res.status(400).json({ error: 'Some of those invoices can’t go on a statement (not read yet, or a credit note) – reload and try again' });
+    const invs = ids.map((id) => repo.getInvoice(id)).filter((i) => i && (i.account_uuid ?? null) === req.account && i.status === 'ready' && i.total != null && i.total !== 0);
+    if (invs.length !== ids.length) return res.status(400).json({ error: 'Some of those invoices can’t go on a statement (not read yet, or no amount) – reload and try again' });
+    if (!invs.some((i) => i.total > 0)) return res.status(400).json({ error: 'Tick at least one invoice – credit notes are taken off invoices' });
     if (invs.some((i) => { const tw = repo.twinOf(i, invs); return tw && tw.id !== i.id; })) return res.status(400).json({ error: 'Two of those are copies of the same invoice – tick only one' });
     const keys = new Set(invs.map((i) => supplierKey(i.supplier)));
     if (keys.size !== 1) return res.status(400).json({ error: 'A statement is for one supplier – these invoices are from more than one' });
     const date = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) ? String(v) : null);
     const total = Math.round(invs.reduce((x, i) => x + i.total, 0) * 100) / 100;
+    if (total <= 0) {
+      const inv = invs.filter((i) => i.total > 0).reduce((x, i) => x + i.total, 0); const cr = -invs.filter((i) => i.total < 0).reduce((x, i) => x + i.total, 0);
+      return res.status(400).json({ error: `The credit notes (${aud(cr)}) come to more than the invoices (${aud(inv)}) – untick a credit note and keep it for the next statement` });
+    }
     const supplier = String(req.body?.supplier || '').trim() && supplierKey(req.body.supplier) === [...keys][0] ? String(req.body.supplier).trim().slice(0, 120) : invs[invs.length - 1].supplier;
     const id = repo.createSupplierStatement(req.account, { supplier, dateFrom: date(req.body?.from), dateTo: date(req.body?.to), unpaidOnly: req.body?.unpaid !== false, invoiceIds: invs.map((i) => i.id), total });
     res.status(201).json(statementView(req.account, repo.getSupplierStatement(req.account, id)));
@@ -2420,9 +2443,10 @@ tfoot td{font-weight:800;border-bottom:0;font-size:15px}.pay{margin-top:24px;pad
 <div class="doc"><div class="top"><div><h1>Statement ${v.number}</h1><div class="muted">${e(period)} · made ${e(d(v.created_at))}</div></div>
 <div style="text-align:right"><div class="muted">Supplier</div><div style="font-size:17px;font-weight:800">${e(v.supplier)}</div>${set.business_name || set.pay_account_name ? `<div class="muted" style="margin-top:6px">From ${e(set.business_name || set.pay_account_name)}</div>` : ''}</div></div>
 <table><thead><tr><th>Date</th><th>Invoice</th><th>Job</th><th class="n">Ex GST</th><th class="n">GST</th><th class="n">Inc GST</th><th>Paid</th></tr></thead><tbody>
-${v.invoices.map((r) => `<tr><td>${e(d(r.invoice_date))}</td><td>${e(r.invoice_number || '–')}</td><td>${r.jobs.length ? '#' + r.jobs.map(e).join(', #') : r.in_stock ? 'Stock' : '–'}</td>
-<td class="n">${m(r.total_ex)}</td><td class="n">${m(r.total - r.total_ex)}</td><td class="n">${m(r.total)}</td><td>${r.paid === 'paid' ? '<span class="paid">✓</span>' : ''}</td></tr>`).join('')}</tbody>
-<tfoot><tr><td colspan="3">${v.count} invoice${v.count === 1 ? '' : 's'}</td><td class="n">${m(v.total_ex)}</td><td class="n">${m(v.total - v.total_ex)}</td><td class="n">${m(v.total)}</td><td></td></tr></tfoot></table>
+${v.invoices.map((r) => `<tr><td>${e(d(r.invoice_date))}</td><td>${e(r.invoice_number || '–')}</td><td>${r.total < 0 ? 'Credit note' : r.jobs.length ? '#' + r.jobs.map(e).join(', #') : r.in_stock ? 'Stock' : '–'}</td>
+<td class="n">${m(r.total_ex)}</td><td class="n">${m(r.total - r.total_ex)}</td><td class="n">${m(r.total)}</td><td>${r.paid === 'paid' ? `<span class="paid">✓${r.total < 0 ? ' used' : ''}</span>` : ''}</td></tr>`).join('')}</tbody>
+<tfoot>${v.credit_count ? `<tr><td colspan="5" style="font-weight:600">Invoices</td><td class="n" style="font-weight:600">${m(v.invoices_total)}</td><td></td></tr>
+<tr><td colspan="5" style="font-weight:600">Less ${v.credit_count} credit note${v.credit_count === 1 ? '' : 's'}</td><td class="n" style="font-weight:600">${m(v.credits_total)}</td><td></td></tr>` : ''}<tr><td colspan="3">${v.count - v.credit_count} invoice${v.count - v.credit_count === 1 ? '' : 's'}${v.credit_count ? ` less ${v.credit_count} credit note${v.credit_count === 1 ? '' : 's'}` : ''}</td><td class="n">${m(v.total_ex)}</td><td class="n">${m(v.total - v.total_ex)}</td><td class="n">${m(v.total)}</td><td></td></tr></tfoot></table>
 <div class="pay"><div><div class="muted">${v.status === 'paid' ? 'Paid' : 'Amount to pay'}</div><div class="amt">${m(v.status === 'paid' ? v.total : v.to_pay)}</div>${v.status === 'part' ? `<div class="muted">${m(v.total - v.to_pay)} of ${m(v.total)} paid already</div>` : ''}</div>
 <div>${v.status === 'paid' ? `<div class="paid">✓ Paid ${e(d(v.paid_at))}</div>` : ''}${payee ? `<div><span class="muted">To</span> <b>${e(payee.account_name || v.supplier)}</b></div><div><span class="muted">BSB</span> <b>${e(payee.bsb)}</b> <span class="muted">Account</span> <b>${e(payee.account_number)}</b></div>` : ''}
 <div><span class="muted">Reference</span> <b>${e(v.reference)}</b></div></div></div></div></body></html>`);

@@ -117,7 +117,7 @@
       return `<div class="fold">📁 Email goes to: <b>${esc(m.path)}</b>${m.status === 'new' ? ' <span class="muted">(new folder)</span>' : ''} <button class="cpb" data-folder="${p.id}">Change</button></div>`;
     }
     async function load() {
-      try { data = await call('/pay/preview?ids=' + ids.join(',')); render(); loadMailPlan(); } catch (e) { box.innerHTML = `<div class="bad">${esc(e.message)}</div><div class="p-foot"><span class="sp"></span><button data-x>Close</button></div>`; }
+      try { data = await call('/pay/preview?ids=' + ids.join(',') + (statement ? '&statement=' + statement.id : '')); render(); loadMailPlan(); } catch (e) { box.innerHTML = `<div class="bad">${esc(e.message)}</div><div class="p-foot"><span class="sp"></span><button data-x>Close</button></div>`; }
     }
     function checkHtml(p) {
       if (p.check === 'match') return '<div class="p-check ok">✓ Same BSB and account number you paid this supplier before, and as printed on this invoice</div>';
@@ -131,7 +131,7 @@
     function rowHtml(p) {
       const needDetails = !p.payee && !p.bpay && p.blocked && /No bank details/.test(p.blocked);
       return `<div class="p-row ${p.blocked ? 'blocked' : ''}">
-        <div class="p-top"><div><b>${esc(p.supplier || 'Unknown supplier')}</b><div class="muted">Invoice ${esc(p.invoice_number || '(no number)')}${p.jobs.length ? ' · job #' + p.jobs.map(esc).join(', #') : ''}${p.due_date ? ' · due ' + esc(p.due_date.split('-').reverse().join('/')) : ''}</div></div>
+        <div class="p-top"><div><b>${esc(p.supplier || 'Unknown supplier')}</b><div class="muted">${p.credit ? '<b style="color:#0f7a4f">Credit note – taken off the payment</b> ' : 'Invoice '}${esc(p.invoice_number || '(no number)')}${p.jobs.length ? ' · job #' + p.jobs.map(esc).join(', #') : ''}${p.due_date ? ' · due ' + esc(p.due_date.split('-').reverse().join('/')) : ''}</div></div>
           <div class="p-amt">${money(p.amount)}</div></div>
         ${statement && !p.blocked ? '' : p.payee && data.mode === 'manual' && !p.blocked ? `<dl>${cp('Account name', p.payee.account_name || p.supplier || '')}${cp('BSB', String(p.payee.bsb).replace('-', ''), p.payee.bsb)}${cp('Account', p.payee.account_number)}
           ${cp('Amount', (p.amount_cents / 100).toFixed(2), money(p.amount))}${cp('Reference', p.reference)}${data.payer.remitter ? cp('From', data.payer.remitter) : ''}</dl>`
@@ -152,17 +152,20 @@
       no_email: () => 'no email to file', no_mailbox: (i) => esc(i.email_note || 'no mailbox connected'), off: () => 'email left as it is', error: (i) => `⚠ email: ${esc(i.email_note || 'couldn\u2019t file it')}` };
     function paidRowHtml(p, pay) {
       const it = (pay.items || []).find((i) => i.invoice_id === p.id) || {};
-      return `<div class="p-row paid"><div class="p-top"><div><b>✓ ${esc(p.supplier || '')}</b><div class="muted">Invoice ${esc(p.invoice_number || '')} · marked paid in Job Costs · ${(EMAIL[it.email_status] || EMAIL.waiting)(it)}</div></div>
+      return `<div class="p-row paid"><div class="p-top"><div><b>✓ ${esc(p.supplier || '')}</b><div class="muted">${p.credit ? 'Credit note' : 'Invoice'} ${esc(p.invoice_number || '')} · ${p.credit ? 'taken off – marked used' : 'marked paid in Job Costs'} · ${(EMAIL[it.email_status] || EMAIL.waiting)(it)}</div></div>
         <div class="p-amt">${money(p.amount)}</div></div>
-        <div style="margin-top:6px"><button data-undo-one="${pay.id}" data-inv="${p.id}">↶ Undo – not paid</button></div></div>`;
+        ${statement && p !== data.plans.find((q) => paidNow.has(q.id)) ? '' : `<div style="margin-top:6px"><button data-undo-one="${pay.id}" data-inv="${p.id}">↶ Undo – not paid${statement ? ' (the whole statement)' : ''}</button></div>`}</div>`;
     }
     // a statement: the one payment that pays every invoice on it
     function statementHtml(open) {
       if (!open.length) return '';
-      const payees = new Set(open.map((p) => `${p.payee.bsb} ${p.payee.account_number}`));
+      const payees = new Set(open.filter((p) => !p.credit).map((p) => `${p.payee.bsb} ${p.payee.account_number}`));
       if (payees.size > 1) return '<div class="p-check bad" style="margin-top:10px">These invoices aren\u2019t all paid to the same bank account, so they can\u2019t be paid as one – pay them one by one from 🧾 Bills.</div>';
-      const p = open[0]; const cents = open.reduce((x, q) => x + q.amount_cents, 0);
-      return `<div class="p-row" style="border:2px solid #10b981;background:#f3fbf7"><div class="p-top"><div><b>One payment for ${open.length} invoice${open.length === 1 ? '' : 's'}</b><div class="muted">${esc(p.supplier || '')}</div></div><div class="p-amt">${money(cents / 100)}</div></div>
+      const p = open.find((q) => !q.credit) || open[0]; const cents = open.reduce((x, q) => x + q.amount_cents, 0);
+      const inv = open.filter((q) => !q.credit); const cr = open.filter((q) => q.credit);
+      const crCents = cr.reduce((x, q) => x + q.amount_cents, 0);
+      return `<div class="p-row" style="border:2px solid #10b981;background:#f3fbf7"><div class="p-top"><div><b>One payment for ${inv.length} invoice${inv.length === 1 ? '' : 's'}${cr.length ? ` less ${cr.length} credit note${cr.length === 1 ? '' : 's'}` : ''}</b>
+        <div class="muted">${esc(p.supplier || '')}${cr.length ? ` · ${money(inv.reduce((x, q) => x + q.amount_cents, 0) / 100)} − ${money(-crCents / 100)} credit` : ''}</div></div><div class="p-amt">${money(cents / 100)}</div></div>
         <dl>${cp('Account name', p.payee.account_name || p.supplier || '')}${cp('BSB', String(p.payee.bsb).replace('-', ''), p.payee.bsb)}${cp('Account', p.payee.account_number)}
         ${cp('Amount', (cents / 100).toFixed(2), money(cents / 100))}${cp('Reference', statement.reference)}${data.payer.remitter ? cp('From', data.payer.remitter) : ''}</dl>
         ${open.some((q) => q.check === 'first') ? checkHtml(open.find((q) => q.check === 'first')) : ''}</div>`;
@@ -176,8 +179,8 @@
           ${statementHtml(open)}
           ${blocked.length ? `<div class="p-check warn" style="margin-top:10px">${blocked.length} invoice${blocked.length === 1 ? ' isn\u2019t' : 's aren\u2019t'} in this payment – see below.</div>` : ''}
           ${data.plans.map((p) => (paidNow.has(p.id) ? paidRowHtml(p, paidNow.get(p.id)) : rowHtml(p))).join('')}
-          <div class="p-foot"><b>${open.length ? `${open.length} to pay · ${money(open.reduce((x, p) => x + p.amount_cents, 0) / 100)}` : paidNow.size ? '✓ All done' : 'Nothing can be paid yet'}</b><span class="sp"></span>
-            ${open.length && new Set(open.map((p) => `${p.payee.bsb} ${p.payee.account_number}`)).size === 1 ? `<button class="go" data-paid-all>✓ I've paid statement ${esc(statement.number)}</button>` : ''}<button data-x>${paidNow.size ? 'Done' : 'Close'}</button></div>`;
+          <div class="p-foot"><b>${open.length ? `To pay · ${money(open.reduce((x, p) => x + p.amount_cents, 0) / 100)}` : paidNow.size ? '✓ All done' : 'Nothing can be paid yet'}</b><span class="sp"></span>
+            ${open.some((p) => !p.credit) && new Set(open.filter((p) => !p.credit).map((p) => `${p.payee.bsb} ${p.payee.account_number}`)).size === 1 ? `<button class="go" data-paid-all>✓ I've paid statement ${esc(statement.number)}</button>` : ''}<button data-x>${paidNow.size ? 'Done' : 'Close'}</button></div>`;
         const waiting = [...paidNow.values()].some((pay) => (pay.items || []).some((i) => i.email_status === 'waiting'));
         if (waiting) setTimeout(async () => {
           if (!bg.isConnected) return;
@@ -235,6 +238,20 @@
     }
     // each invoice on its own, so "Undo" on one leaves the others paid
     async function markPaid(plans) {
+      if (statement) {
+        const folders = {};
+        for (const p of plans) {
+          const f = await folderFor(p);
+          if (f === 'cancel') return renderManual(); // nothing marked paid
+          if (f) { folders[p.id] = f; for (const q of plans) if (q !== p && q.supplier === p.supplier && !chosenFolder[q.id]) chosenFolder[q.id] = f; }
+        }
+        const confirm = Object.fromEntries(plans.map((p) => [p.id, { amount_cents: p.amount_cents, bsb: p.payee.bsb, account_number: p.payee.account_number }]));
+        const r = await call('/pay', { method: 'POST', body: JSON.stringify({ ids: plans.map((p) => p.id), confirm, folders, statement_id: statement.id }) });
+        const pay = await call('/pay/' + r.id);
+        for (const p of plans) paidNow.set(p.id, pay);
+        paid = r.id;
+        return renderManual();
+      }
       for (const p of plans) {
         const f = await folderFor(p);
         if (f === 'cancel') break; // not marked paid
@@ -289,7 +306,7 @@
         }
         if (d.paidAll !== undefined) {
           const open = data.plans.filter((p) => !p.blocked && !paidNow.has(p.id));
-          if (!d.sure) { d.sure = '1'; b.textContent = `Sure? All ${open.length} paid (${money(open.reduce((s, p) => s + p.amount_cents, 0) / 100)})`; return; }
+          if (!d.sure) { d.sure = '1'; b.textContent = statement ? `Sure? ${money(open.reduce((s, p) => s + p.amount_cents, 0) / 100)} paid to ${esc((open.find((p) => !p.credit) || open[0]).payee.bsb)} ${esc((open.find((p) => !p.credit) || open[0]).payee.account_number)}` : `Sure? All ${open.length} paid (${money(open.reduce((s, p) => s + p.amount_cents, 0) / 100)})`; return; }
           b.disabled = true; return markPaid(open);
         }
         if (d.undoOne) {

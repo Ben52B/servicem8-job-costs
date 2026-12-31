@@ -3020,3 +3020,62 @@ test('statements we make: find a supplier however it’s spelt, a week’s unpai
   assert.equal(repo.listBills('acc-stm').find((x) => x.id === old).payment_state, 'paid');
   assert.equal((await api(t, `/statements/${st3.id}`)).status, 404);
 });
+
+test('statements: credit notes are taken off – one net amount; paying marks the credit used (not taken off again); credits bigger than the invoices are refused', async () => {
+  JOBS['stc-1'] = { jobNumber: '209601', jobTitle: '1 Credit St' };
+  const t = await openCard('stc-1', 'acc-stc');
+  repo.saveOutlook('acc-stc', { accessToken: 'tok', refreshToken: 'r', expiresAt: new Date(Date.now() + 3600e3).toISOString(), email: 'a@b.au', canWrite: true });
+  await api(t, '/settings', { method: 'PUT', json: { pay_move_email: true } });
+  const bill = (n, date, total, bank = true) => {
+    const inv = repo.createInvoice({ accountUUID: 'acc-stc', source: 'outlook', emailSubject: `Doc ${n}`, emailMessageId: `<${n}@ft>` });
+    repo.saveExtraction(inv.id, { supplier_name: 'Fine Tuned Garage Doors', invoice_number: n, invoice_date: date, total, tax: Math.round(total / 11 * 100) / 100, subtotal: Math.round(total / 1.1 * 100) / 100,
+      items: [{ description: 'Install', line_total: total }], ...(bank ? { payment_bsb: '063-000', payment_account_number: '11112222', payment_account_name: 'FINE TUNED' } : {}) });
+    repo.assignWhole(inv.id, 'stc-1', {});
+    return inv.id;
+  };
+  const a = bill('FT-201', '2026-12-21', 660);
+  const b = bill('FT-202', '2026-12-22', 440);
+  const cr = bill('CN-9', '2026-12-23', -110, false); // a credit note (no bank details printed on it)
+  const big = bill('CN-10', '2026-12-24', -2000, false);
+  const q = '/statements/invoices?supplier=Fine%20Tuned%20Garage%20Doors&from=2026-12-21&to=2026-12-27&unpaid=1';
+  const r = await json(t, q);
+  assert.deepEqual(r.invoices.map((i) => [i.invoice_number, i.total]), [['FT-201', 660], ['FT-202', 440], ['CN-9', -110], ['CN-10', -2000]], 'credit notes are on the list');
+  // credits bigger than the invoices: 660 + 440 = 1100 < 2110 credit → refused, with the figures
+  const no = await post(t, '/statements', { ids: [a, b, cr, big] });
+  assert.equal(no.status, 400);
+  assert.match((await no.json()).error, /\$2,110\.00.*\$1,100\.00/);
+  assert.equal((await post(t, '/statements', { ids: [cr] })).status, 400, 'credit notes alone: nothing to pay');
+  // 660 + 440 − 110 = 990
+  const st = await post(t, '/statements', { ids: [a, b, cr] }).then((x) => x.json());
+  assert.deepEqual([st.total, st.to_pay, st.invoices_total, st.credits_total, st.credit_count], [990, 990, 1100, -110, 1]);
+  const doc = await (await api(t, `/statements/${st.id}/document`)).text();
+  assert.match(doc, /Less 1 credit note/); assert.match(doc, /-\$110\.00|−\$110\.00/); assert.match(doc, /\$990\.00/);
+  // the pay box: the credit is taken off, with the statement's payee
+  const pv = await json(t, `/pay/preview?ids=${a},${b},${cr}&statement=${st.id}`);
+  assert.deepEqual(pv.plans.map((p) => [p.invoice_number, p.amount_cents, p.blocked, !!p.credit]), [['FT-201', 66000, null, false], ['FT-202', 44000, null, false], ['CN-9', -11000, null, true]]);
+  assert.equal(pv.total, 990);
+  // a credit note can't be "paid" on its own (or outside a statement)
+  assert.equal((await json(t, `/pay/preview?ids=${cr}`)).plans[0].blocked, 'It’s a credit note – nothing to pay');
+  assert.equal((await post(t, '/pay', { ids: [cr], statement_id: st.id, confirm: { [cr]: { amount_cents: -11000, bsb: '063-000', account_number: '11112222' } } })).status, 409);
+  // one payment: everything marked paid (the credit: used), each email filed
+  const conf = (id, c) => ({ [id]: { amount_cents: c, bsb: '063-000', account_number: '11112222' } });
+  const pay = await post(t, '/pay', { ids: [a, b, cr], statement_id: st.id, confirm: { ...conf(a, 66000), ...conf(b, 44000), ...conf(cr, -11000) } }).then((x) => x.json());
+  assert.deepEqual([pay.total, pay.count], [990, 3]);
+  await new Promise((res) => setTimeout(res, 40));
+  const done = await json(t, `/statements/${st.id}`);
+  assert.deepEqual([done.status, done.to_pay], ['paid', 0]);
+  assert.ok((await json(t, `/pay/${pay.id}`)).items.every((i) => i.email_status === 'done'), 'the credit note’s email is filed too');
+  // used: not offered on the next statement; the big one (unused) still is
+  const next = await json(t, q);
+  assert.deepEqual(next.invoices.map((i) => i.invoice_number), ['CN-10']);
+  // undo: the credit is unused again
+  assert.equal((await post(t, `/pay/${pay.id}/cancel`)).status, 200);
+  assert.deepEqual((await json(t, q)).invoices.map((i) => i.invoice_number), ['FT-201', 'FT-202', 'CN-9', 'CN-10']);
+  // bank file: one line, the net amount
+  await api(t, '/settings', { method: 'PUT', json: { pay_mode: 'file', pay_bank: 'WBC', pay_bsb: '032000', pay_account: '123456', pay_account_name: 'Alpha Garage Doors', pay_apca_id: '301500', pay_remitter: 'Alpha GD' } });
+  const f = await post(t, '/pay', { ids: [a, b, cr], statement_id: st.id, confirm: { ...conf(a, 66000), ...conf(b, 44000), ...conf(cr, -11000) } }).then((x) => x.json());
+  const rows = (await (await api(t, `/pay/${f.id}/file`)).text()).split('\r\n').filter(Boolean);
+  assert.equal(rows.length, 3);
+  assert.equal(rows[1].slice(20, 30), '0000099000', '660 + 440 − 110 = $990.00');
+  assert.equal(rows.at(-1).slice(20, 30), '0000099000');
+});

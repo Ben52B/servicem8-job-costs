@@ -194,7 +194,15 @@ function supplierScore(q, s) {
 }
 
 let D = null; // { suppliers, statements }
-const make = { supplier: null, preset: 'lastweek', from: '', to: '', unpaid: true, invoices: [], older: 0, credits: [], ticked: new Set(), loading: false };
+const make = { supplier: null, preset: 'lastweek', from: '', to: '', unpaid: true, invoices: [], older: 0, olderCredits: 0, ticked: new Set(), loading: false };
+const isCredit = (i) => Number(i.total) < 0;
+const status = (i) => (isCredit(i) ? (i.paid === 'paid' ? '<span class="chip c-paid">Credit used</span>' : '<span class="chip c-proc">Credit note</span>') : PAID[i.paid] || '');
+/** invoices, credit notes and what's left to pay, of a list of rows */
+function sums(rows) {
+  const inv = rows.filter((i) => !isCredit(i)); const cr = rows.filter(isCredit);
+  const t = (a) => Math.round(a.reduce((x, i) => x + (Number(i.total) || 0), 0) * 100) / 100;
+  return { inv, cr, invTotal: t(inv), crTotal: t(cr), net: t(rows) };
+}
 let openId = Number(new URLSearchParams(location.search).get('id')) || null;
 let current = null; // the statement being looked at
 
@@ -223,7 +231,7 @@ async function loadInvoices() {
   make.loading = true; render();
   try {
     const r = await api(`/statements/invoices?supplier=${encodeURIComponent(make.supplier.name)}&from=${make.from}&to=${make.to}&unpaid=${make.unpaid ? 1 : 0}`);
-    make.invoices = r.invoices; make.older = r.older_unpaid; make.credits = r.credits;
+    make.invoices = r.invoices; make.older = r.older_unpaid; make.olderCredits = r.older_credits || 0;
     // ticked: all of them, except paid ones and ones already on another unpaid statement
     make.ticked = new Set(r.invoices.filter((i) => i.paid !== 'paid' && !i.on_statement).map((i) => i.id));
   } catch (e) { toast(e.message); }
@@ -246,21 +254,21 @@ function makeHtml() {
   let body = '';
   if (make.supplier) {
     const inv = make.invoices; const t = inv.filter((i) => make.ticked.has(i.id));
-    const sum = t.reduce((x, i) => x + (Number(i.total) || 0), 0);
+    const S = sums(t);
     body = `<div class="dates">${P.map(([k, l]) => `<button class="small ${make.preset === k ? 'on' : ''}" data-preset="${k}">${l}</button>`).join('')}
         <span class="muted" style="margin-left:6px">From</span> <input type="date" id="from" value="${make.from}"> <span class="muted">to</span> <input type="date" id="to" value="${make.to}">
         <label style="margin-left:8px"><input type="checkbox" id="unpaid" ${make.unpaid ? 'checked' : ''}> Only unpaid invoices</label></div>
-      ${make.older && make.preset !== 'all' ? `<div class="note">⚠ ${make.older} more unpaid invoice${make.older === 1 ? '' : 's'} from ${esc(make.supplier.name)} ${make.older === 1 ? 'is' : 'are'} outside these dates. <button class="small" data-older>Include all unpaid up to ${make.to ? esc(fmtDate(make.to)) : 'now'}</button></div>` : ''}
-      ${make.credits.length ? `<div class="note">${make.credits.length} credit note${make.credits.length === 1 ? '' : 's'} (${money(make.credits.reduce((x, c) => x + c.total, 0))}) in these dates ${make.credits.length === 1 ? 'isn’t' : 'aren’t'} taken off – take ${make.credits.length === 1 ? 'it' : 'them'} off the payment yourself if the supplier agrees.</div>` : ''}
+      ${(make.older || make.olderCredits) && make.preset !== 'all' ? `<div class="note">⚠ ${[make.older ? `${make.older} more unpaid invoice${make.older === 1 ? '' : 's'}` : '', make.olderCredits ? `${make.olderCredits} unused credit note${make.olderCredits === 1 ? '' : 's'}` : ''].filter(Boolean).join(' and ')} from ${esc(make.supplier.name)} ${make.older + make.olderCredits === 1 ? 'is' : 'are'} outside these dates. <button class="small" data-older>Include all up to ${make.to ? esc(fmtDate(make.to)) : 'now'}</button></div>` : ''}
       ${make.loading ? '<div class="empty"><span class="spin"></span> Finding the invoices…</div>' : !inv.length ? `<div class="empty">No ${make.unpaid ? 'unpaid ' : ''}invoices from ${esc(make.supplier.name)} in these dates.</div>`
       : `<table class="bills"><thead><tr><th style="width:30px"><input type="checkbox" id="tickall" ${t.length === inv.length ? 'checked' : ''}></th><th>Date</th><th>Invoice</th><th>Job</th><th class="num">Ex GST</th><th class="num">Inc GST</th><th>Status</th><th></th></tr></thead><tbody>
         ${inv.map((i) => `<tr class="${make.ticked.has(i.id) ? 'sel' : ''}"><td><input type="checkbox" data-tick="${i.id}" ${make.ticked.has(i.id) ? 'checked' : ''}></td>
           <td>${esc(fmtDate(i.invoice_date))}</td><td><b>${esc(i.invoice_number || '–')}</b></td><td>${i.jobs.length ? '#' + i.jobs.map(esc).join(', #') : i.in_stock ? '📦 Stock' : '<span class="muted">–</span>'}</td>
           <td class="num">${money(i.total_ex)}</td><td class="num">${money(i.total)}</td>
-          <td>${PAID[i.paid] || ''}${i.on_statement ? ` <span class="chip c-sugg" title="Already on statement ${i.on_statement.number}, not paid yet">on statement ${i.on_statement.number}</span>` : ''}</td>
+          <td>${status(i)}${i.on_statement ? ` <span class="chip c-sugg" title="Already on statement ${i.on_statement.number}, not paid yet">on statement ${i.on_statement.number}</span>` : ''}</td>
           <td>${i.file ? `<a class="lnk" href="${fileUrl(i)}" target="_blank" rel="noopener">View</a>` : ''}</td></tr>`).join('')}</tbody></table>
-        <div class="foot"><span class="total">${t.length} invoice${t.length === 1 ? '' : 's'} · ${money(sum)}</span> <span class="muted">inc GST</span><span class="spacer"></span>
-          <button class="primary" data-create ${t.length ? '' : 'disabled'}>📑 Create statement</button></div>`}`;
+        <div class="foot"><span class="total">${S.inv.length} invoice${S.inv.length === 1 ? '' : 's'}${S.cr.length ? ` ${money(S.invTotal)} − ${S.cr.length} credit note${S.cr.length === 1 ? '' : 's'} ${money(-S.crTotal)} = ${money(S.net)}` : ` · ${money(S.net)}`}</span> <span class="muted">inc GST</span><span class="spacer"></span>
+          ${S.inv.length && S.net <= 0 ? '<span style="color:var(--bad);font-weight:700">The credit notes come to more than the invoices – untick one and keep it for the next statement</span>' : ''}
+          <button class="primary" data-create ${S.inv.length && S.net > 0 ? '' : 'disabled'}>📑 Create statement</button></div>`}`;
   }
   return `<div class="card"><h2>➕ Make a statement</h2>${supplierPicker()}${body}</div>`;
 }
@@ -268,7 +276,7 @@ function listHtml() {
   const s = D.statements;
   return `<div class="card"><h2>📑 Your statements</h2>${!s.length ? '<div class="muted">None yet – find a supplier above and create the first one.</div>'
     : s.map((x) => `<div class="st"><div><div class="t">Statement ${x.number} · ${esc(x.supplier)} ${PAID[x.status] || ''}</div>
-        <div class="muted">${esc(period(x))} · ${x.count} invoice${x.count === 1 ? '' : 's'} · <b style="color:var(--ink)">${money(x.total)}</b>${x.status === 'part' ? ` · ${money(x.to_pay)} still to pay` : ''}${x.paid_at ? ` · paid ${esc(fmtDate(x.paid_at))}` : ''} · made ${esc(fmtDate(x.created_at))}</div></div>
+        <div class="muted">${esc(period(x))} · ${x.count - x.credit_count} invoice${x.count - x.credit_count === 1 ? '' : 's'} · <b style="color:var(--ink)">${money(x.total)}</b>${x.credit_count ? ` <span class="muted">(after ${x.credit_count} credit note${x.credit_count === 1 ? '' : 's'})</span>` : ''}${x.status === 'part' ? ` · ${money(x.to_pay)} still to pay` : ''}${x.paid_at ? ` · paid ${esc(fmtDate(x.paid_at))}` : ''} · made ${esc(fmtDate(x.created_at))}</div></div>
         <div class="acts"><button data-open="${x.id}">Open</button>${x.status !== 'paid' && x.status !== 'empty' ? `<button class="primary" data-pay="${x.id}">💳 Pay / mark paid</button>` : ''}</div></div>`).join('')}</div>`;
 }
 function render() {
@@ -288,14 +296,15 @@ function renderStatement() {
       <h2 style="margin:0">Statement ${s.number} · ${esc(s.supplier)}</h2> ${PAID[s.status] || ''}</div>
     <div class="muted" style="margin-top:4px">${esc(period(s))}${s.unpaid_only ? ' · unpaid invoices' : ''} · made ${esc(fmtDate(s.created_at))} · payment reference <b>${esc(s.reference)}</b></div>
     <div class="paybox ${s.status === 'paid' ? 'done' : ''}"><div><div class="muted">${s.status === 'paid' ? 'Paid' : 'Amount to pay'}</div><div class="big">${money(s.status === 'paid' ? s.total : s.to_pay)}</div>
-      ${s.status === 'part' ? `<div class="muted">${money(s.total - s.to_pay)} of ${money(s.total)} paid already</div>` : ''}${s.status === 'paid' ? `<div class="muted">✓ every invoice paid${s.paid_at ? ' · ' + esc(fmtDate(s.paid_at)) : ''}</div>` : ''}</div>
+      ${s.credit_count ? `<div class="muted">Invoices ${money(s.invoices_total)} − credit notes ${money(-s.credits_total)}</div>` : ''}
+      ${s.status === 'part' ? `<div class="muted">${money(s.total - s.to_pay)} of ${money(s.total)} paid already</div>` : ''}${s.status === 'paid' ? `<div class="muted">✓ every invoice paid${s.credit_count ? ' and credit used' : ''}${s.paid_at ? ' · ' + esc(fmtDate(s.paid_at)) : ''}</div>` : ''}</div>
       <div class="acts"><a class="btn" href="/api/statements/${s.id}/document?t=${T()}" target="_blank" rel="noopener">📄 View / print the statement</a>
         ${unpaid.length ? `<button class="primary" data-pay="${s.id}">💳 Pay / mark paid</button>` : ''}</div></div>
     <table class="bills"><thead><tr><th>Date</th><th>Invoice</th><th>Job</th><th class="num">Ex GST</th><th class="num">GST</th><th class="num">Inc GST</th><th>Status</th><th></th></tr></thead><tbody>
       ${s.invoices.map((i) => `<tr><td>${esc(fmtDate(i.invoice_date))}</td><td><b>${esc(i.invoice_number || '–')}</b></td><td>${i.jobs.length ? '#' + i.jobs.map(esc).join(', #') : i.in_stock ? '📦 Stock' : '<span class="muted">–</span>'}</td>
-        <td class="num">${money(i.total_ex)}</td><td class="num">${money(i.total - i.total_ex)}</td><td class="num">${money(i.total)}</td><td>${PAID[i.paid] || ''}${i.paid_at && i.paid === 'paid' ? ` <span class="muted">${esc(fmtDate(i.paid_at))}</span>` : ''}</td>
+        <td class="num">${money(i.total_ex)}</td><td class="num">${money(i.total - i.total_ex)}</td><td class="num">${money(i.total)}</td><td>${status(i)}${i.paid_at && i.paid === 'paid' ? ` <span class="muted">${esc(fmtDate(i.paid_at))}</span>` : ''}</td>
         <td>${i.file ? `<a class="lnk" href="${fileUrl(i)}" target="_blank" rel="noopener">View</a>` : ''}</td></tr>`).join('')}</tbody>
-      <tfoot><tr><td colspan="3"><b>${s.count} invoice${s.count === 1 ? '' : 's'}</b></td><td class="num"><b>${money(s.total_ex)}</b></td><td class="num"><b>${money(s.total - s.total_ex)}</b></td><td class="num"><b>${money(s.total)}</b></td><td colspan="2"></td></tr></tfoot></table>
+      <tfoot><tr><td colspan="3"><b>${s.count - s.credit_count} invoice${s.count - s.credit_count === 1 ? '' : 's'}${s.credit_count ? ` less ${s.credit_count} credit note${s.credit_count === 1 ? '' : 's'}` : ''}</b></td><td class="num"><b>${money(s.total_ex)}</b></td><td class="num"><b>${money(s.total - s.total_ex)}</b></td><td class="num"><b>${money(s.total)}</b></td><td colspan="2"></td></tr></tfoot></table>
     <div style="margin-top:12px;display:flex"><span style="flex:1"></span><button class="danger" data-del="${s.id}">🗑 Delete this statement</button></div>
     <div class="muted" style="font-size:12px;margin-top:4px">Deleting it only removes the statement – the invoices stay as they are (paid or not).</div></div>`;
 }
@@ -336,6 +345,7 @@ document.addEventListener('click', async (e) => {
     if (d.create !== undefined) {
       const ids = make.invoices.filter((i) => make.ticked.has(i.id)).map((i) => i.id);
       const on = make.invoices.filter((i) => make.ticked.has(i.id) && i.on_statement);
+      if (sums(make.invoices.filter((i) => make.ticked.has(i.id))).net <= 0) return toast('The credit notes come to more than the invoices');
       if (on.length && !d.sure) { d.sure = '1'; b.textContent = `Sure? ${on.length} already on another statement`; return; }
       b.disabled = true; b.textContent = 'Creating…';
       const s = await api('/statements', { method: 'POST', body: JSON.stringify({ supplier: make.supplier.name, from: make.from, to: make.to, unpaid: make.unpaid, ids }) });
