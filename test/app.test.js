@@ -2940,3 +2940,83 @@ test('the card, report and inbox page scripts have no syntax errors', () => {
     assert.doesNotThrow(() => new Function(js), file);
   }
 });
+
+test('statements we make: find a supplier however it’s spelt, a week’s unpaid invoices, one amount; paying it marks every invoice paid and files each email', async () => {
+  JOBS['stm-1'] = { jobNumber: '209501', jobTitle: '1 Week St' };
+  JOBS['stm-2'] = { jobNumber: '209502', jobTitle: '2 Week St' };
+  const t = await openCard('stm-1', 'acc-stm');
+  await openCard('stm-2', 'acc-stm');
+  repo.saveOutlook('acc-stm', { accessToken: 'tok', refreshToken: 'r', expiresAt: new Date(Date.now() + 3600e3).toISOString(), email: 'a@b.au', canWrite: true });
+  await api(t, '/settings', { method: 'PUT', json: { pay_move_email: true } });
+  const bill = (supplier, n, date, total, job, paid) => {
+    const inv = repo.createInvoice({ accountUUID: 'acc-stm', source: 'outlook', emailSubject: `Invoice ${n}`, emailMessageId: `<${n}@ft>` });
+    repo.saveExtraction(inv.id, { supplier_name: supplier, invoice_number: n, invoice_date: date, total, tax: Math.round(total / 11 * 100) / 100, subtotal: Math.round(total / 1.1 * 100) / 100,
+      items: [{ description: 'Install', line_total: total }], payment_bsb: '063-000', payment_account_number: '11112222', payment_account_name: 'FINE TUNED' });
+    if (job) repo.assignWhole(inv.id, job, {});
+    if (paid) repo.setInvoicePaid(inv.id, true);
+    return inv.id;
+  };
+  const a = bill('Fine Tuned Garage Doors Pty Ltd', 'FT-101', '2026-12-21', 550, 'stm-1');
+  const b = bill('Fine Tuned Garage Doors', 'FT-102', '2026-12-23', 880, 'stm-2');
+  const c = bill('Fine Tuned Garage Doors', 'FT-103', '2026-12-24', 330, 'stm-1', true); // paid already
+  const old = bill('Fine Tuned Garage Doors', 'FT-090', '2026-12-02', 220, 'stm-2');     // older, still owing
+  bill('Gliderol', 'G-1', '2026-12-22', 999, 'stm-1');
+  // one supplier, however it's written on the invoices
+  const list = await json(t, '/statements');
+  const ft = list.suppliers.find((s) => /fine tuned/i.test(s.name));
+  assert.equal(list.suppliers.filter((s) => /fine tuned/i.test(s.name)).length, 1);
+  assert.deepEqual([ft.unpaid, ft.unpaid_total], [3, 1650], '550 + 880 + 220 = 1650 unpaid');
+  // last week (Mon 21 – Sun 27 Dec), unpaid only: FT-101 and FT-102; FT-090 is older
+  let r = await json(t, '/statements/invoices?supplier=Fine%20Tuned%20Garage%20Doors%20Pty%20Ltd&from=2026-12-21&to=2026-12-27&unpaid=1');
+  assert.deepEqual(r.invoices.map((i) => i.invoice_number), ['FT-101', 'FT-102']);
+  assert.equal(r.older_unpaid, 1);
+  assert.deepEqual(r.invoices.map((i) => i.jobs), [['209501'], ['209502']]);
+  // with paid ones too
+  r = await json(t, '/statements/invoices?supplier=Fine%20Tuned%20Garage%20Doors%20Pty%20Ltd&from=2026-12-21&to=2026-12-27&unpaid=0');
+  assert.deepEqual(r.invoices.map((i) => [i.invoice_number, i.paid]), [['FT-101', 'unpaid'], ['FT-102', 'unpaid'], ['FT-103', 'paid']]);
+  // one supplier per statement
+  assert.equal((await post(t, '/statements', { ids: [a, b, old], supplier: 'Gliderol' })).status, 201, 'a name from another supplier is ignored');
+  const gl = (await json(t, '/statements/invoices?supplier=gliderol&unpaid=1')).invoices[0].id;
+  assert.equal((await post(t, '/statements', { ids: [a, gl] })).status, 400);
+  // create: 550 + 880 = 1430
+  const st = await post(t, '/statements', { supplier: 'Fine Tuned Garage Doors', from: '2026-12-21', to: '2026-12-27', ids: [a, b] }).then((x) => x.json());
+  assert.deepEqual([st.number, st.total, st.to_pay, st.count, st.status, st.reference], [2, 1430, 1430, 2, 'unpaid', 'STATEMENT 2']);
+  // the invoices show they're on it
+  r = await json(t, '/statements/invoices?supplier=Fine%20Tuned%20Garage%20Doors%20Pty%20Ltd&from=2026-12-21&to=2026-12-27&unpaid=1');
+  assert.deepEqual(r.invoices.map((i) => i.on_statement && i.on_statement.number), [2, 2], 'on two unpaid statements (1 made above): the newest is shown');
+  // the document
+  const doc = await (await api(t, `/statements/${st.id}/document`)).text();
+  assert.match(doc, /Statement 2/); assert.match(doc, /FT-101/); assert.match(doc, /\$1,430\.00/); assert.match(doc, /STATEMENT 2/);
+  // pay it (in your own banking): each invoice marked paid, its email filed, with the statement's reference
+  const confirm = { [a]: { amount_cents: 55000, bsb: '063-000', account_number: '11112222' }, [b]: { amount_cents: 88000, bsb: '063-000', account_number: '11112222' } };
+  const p1 = await post(t, '/pay', { ids: [a], confirm: { [a]: confirm[a] }, statement_id: st.id }).then((x) => x.json());
+  assert.equal((await json(t, `/statements/${st.id}`)).status, 'part');
+  assert.equal((await json(t, `/statements/${st.id}`)).to_pay, 880);
+  const p2 = await post(t, '/pay', { ids: [b], confirm: { [b]: confirm[b] }, statement_id: st.id }).then((x) => x.json());
+  await new Promise((res) => setTimeout(res, 40));
+  const after = await json(t, `/statements/${st.id}`);
+  assert.deepEqual([after.status, after.to_pay, !!after.paid_at], ['paid', 0, true]);
+  for (const id of [p1.id, p2.id]) {
+    const pay = await json(t, `/pay/${id}`);
+    assert.deepEqual([pay.items[0].email_status, pay.items[0].reference], ['done', 'STATEMENT 2']);
+  }
+  assert.equal(repo.listBills('acc-stm').find((x) => x.id === old).payment_state, 'unpaid', 'not on the statement: left alone');
+  assert.equal(repo.listBills('acc-stm').find((x) => x.id === c).payment_state, 'paid');
+  // an invoice not on the statement can't be paid "as" it
+  assert.equal((await post(t, '/pay', { ids: [old], confirm: { [old]: { amount_cents: 22000, bsb: '063-000', account_number: '11112222' } }, statement_id: st.id })).status, 400);
+  // marked unpaid again: the statement is unpaid again
+  repo.setInvoicePaid(b, false);
+  assert.equal((await json(t, `/statements/${st.id}`)).status, 'part');
+  // bank-file mode: one payment line for the whole statement
+  await api(t, '/settings', { method: 'PUT', json: { pay_mode: 'file', pay_bank: 'WBC', pay_bsb: '032000', pay_account: '123456', pay_account_name: 'Alpha Garage Doors', pay_apca_id: '301500', pay_remitter: 'Alpha GD' } });
+  const st3 = await post(t, '/statements', { ids: [old, b] }).then((x) => x.json());
+  const f = await post(t, '/pay', { ids: [old, b], statement_id: st3.id, confirm: { [old]: { amount_cents: 22000, bsb: '063-000', account_number: '11112222' }, [b]: confirm[b] } }).then((x) => x.json());
+  const rows = (await (await api(t, `/pay/${f.id}/file`)).text()).split('\r\n').filter(Boolean);
+  assert.equal(rows.length, 3, 'header, one payment, footer');
+  assert.equal(rows[1].slice(20, 30), '0000110000', '220 + 880 = $1,100.00 in one payment');
+  assert.equal(rows[1].slice(62, 80).trim(), `STATEMENT ${st3.number}`);
+  // deleting a statement leaves the invoices as they are
+  assert.equal((await api(t, `/statements/${st3.id}`, { method: 'DELETE' })).status, 200);
+  assert.equal(repo.listBills('acc-stm').find((x) => x.id === old).payment_state, 'paid');
+  assert.equal((await api(t, `/statements/${st3.id}`)).status, 404);
+});

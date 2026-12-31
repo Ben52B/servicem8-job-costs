@@ -83,7 +83,7 @@
 </head>
 <body>
 <div class="wrap">
-  <header><a class="btn" data-back href="#" onclick="location.href=(BOOT.home?'/home?t=':'/card?t=')+encodeURIComponent(BOOT.token);return false" style="margin-right:4px">← Back to job</a><h1>🧾 Bills</h1><span class="muted">Every supplier invoice – find them and mark them paid</span></header>
+  <header><a class="btn" data-back href="#" onclick="location.href=(BOOT.home?'/home?t=':'/card?t=')+encodeURIComponent(BOOT.token);return false" style="margin-right:4px">← Back to job</a><h1>🧾 Bills</h1><span class="muted">Every supplier invoice – find them and mark them paid</span><a class="btn" style="margin-left:auto" href="#" onclick="location.href='/statements?t='+encodeURIComponent(BOOT.token);return false" title="Sum up a supplier's invoices (e.g. the week's) into one statement to pay">📑 Make a statement</a></header>
   <div class="bar">
     <input type="search" id="q" placeholder="Search supplier, invoice number (e.g. S667) or job number…" autocomplete="off">
     <span class="seg" id="seg"><button data-show="all" class="on">All</button> <button data-show="unpaid">Unpaid</button> <button data-show="paid">Paid</button> <button data-show="due">⚠ Overdue / due soon</button></span>

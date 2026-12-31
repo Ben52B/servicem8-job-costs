@@ -438,6 +438,10 @@ function migrateColumns(db) {
     total_cents INTEGER NOT NULL, count INTEGER NOT NULL, aba TEXT NOT NULL, cancelled_at TEXT)`);
   db.exec(`CREATE TABLE IF NOT EXISTS payment_items (payment_id INTEGER NOT NULL, invoice_id INTEGER NOT NULL, amount_cents INTEGER NOT NULL, reference TEXT NOT NULL,
     bsb TEXT NOT NULL, account_number TEXT NOT NULL, account_name TEXT NOT NULL, email_status TEXT, email_note TEXT, PRIMARY KEY (payment_id, invoice_id))`);
+  // Statements made by the business: a supplier's invoices summed into one amount to pay (e.g. weekly)
+  db.exec(`CREATE TABLE IF NOT EXISTS supplier_statements (id INTEGER PRIMARY KEY AUTOINCREMENT, account_key TEXT NOT NULL, number INTEGER NOT NULL,
+    supplier TEXT NOT NULL, date_from TEXT, date_to TEXT, unpaid_only INTEGER NOT NULL DEFAULT 1, invoice_ids TEXT NOT NULL, total REAL NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')), paid_at TEXT, UNIQUE (account_key, number))`);
   // the email folder chosen by hand for a supplier's paid invoices (wins over finding Paid / <supplier>)
   db.exec(`CREATE TABLE IF NOT EXISTS supplier_folders (account_key TEXT NOT NULL, supplier TEXT NOT NULL, folder_id TEXT NOT NULL, folder_path TEXT,
     PRIMARY KEY (account_key, supplier))`);
@@ -1165,6 +1169,29 @@ function createRepo(db, dataDir) {
           twin: p.p >= p.n && p.n ? null : (() => { const t = repo.twinOf(i, invs); return t && t.paid ? t : null; })(),
         };
       });
+    },
+
+    /** Statements the business made (newest first); invoice_ids parsed. */
+    listSupplierStatements(accountUUID) {
+      return db.prepare('SELECT * FROM supplier_statements WHERE account_key = ? ORDER BY id DESC').all(accountUUID ?? '')
+        .map((r) => ({ ...r, invoice_ids: JSON.parse(r.invoice_ids || '[]') }));
+    },
+    getSupplierStatement(accountUUID, id) {
+      const r = db.prepare('SELECT * FROM supplier_statements WHERE account_key = ? AND id = ?').get(accountUUID ?? '', Number(id));
+      return r ? { ...r, invoice_ids: JSON.parse(r.invoice_ids || '[]') } : null;
+    },
+    createSupplierStatement(accountUUID, { supplier, dateFrom, dateTo, unpaidOnly, invoiceIds, total }) {
+      const key = accountUUID ?? '';
+      const n = (db.prepare('SELECT MAX(number) AS n FROM supplier_statements WHERE account_key = ?').get(key).n || 0) + 1;
+      const r = db.prepare(`INSERT INTO supplier_statements (account_key, number, supplier, date_from, date_to, unpaid_only, invoice_ids, total)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(key, n, supplier, dateFrom || null, dateTo || null, unpaidOnly ? 1 : 0, JSON.stringify(invoiceIds), total);
+      return Number(r.lastInsertRowid);
+    },
+    setSupplierStatementPaid(accountUUID, id, paidAt) {
+      db.prepare('UPDATE supplier_statements SET paid_at = ? WHERE account_key = ? AND id = ?').run(paidAt, accountUUID ?? '', Number(id));
+    },
+    deleteSupplierStatement(accountUUID, id) {
+      return db.prepare('DELETE FROM supplier_statements WHERE account_key = ? AND id = ?').run(accountUUID ?? '', Number(id)).changes > 0;
     },
 
     setInvoicePaid(id, paid) {
@@ -2278,4 +2305,4 @@ function createRepo(db, dataDir) {
   return repo;
 }
 
-module.exports = { openDb, allocateCosts, newInboxCode, round2, invoiceCategory, addressKey, addressKeys, jobSuburb, mainJobNumber };
+module.exports = { openDb, allocateCosts, newInboxCode, round2, invoiceCategory, addressKey, addressKeys, jobSuburb, mainJobNumber, exGst };

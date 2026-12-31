@@ -1,5 +1,6 @@
 /* 💳 Pay: the confirm box (every detail, the bank-detail check against the invoice), then the bank file to upload.
- * Used by the job card and Bills: openPay([invoice ids], { onDone }) */
+ * Used by the job card, Bills and Statements: openPay([invoice ids], { onDone, statement: { id, number, reference } })
+ * With a statement: one payment for all its invoices (one amount, the statement's reference). */
 (function () {
   const css = `
   .pay-bg { position: fixed; inset: 0; background: rgba(15, 30, 26, .5); display: flex; align-items: flex-start; justify-content: center; padding: 24px 12px; z-index: 80; overflow-y: auto; }
@@ -82,7 +83,7 @@
     });
   };
 
-  window.openPay = async function openPay(ids, { onDone } = {}) {
+  window.openPay = async function openPay(ids, { onDone, statement = null } = {}) {
     const bg = document.createElement('div'); bg.className = 'pay-bg';
     bg.innerHTML = '<div class="pay"><div class="muted">Getting the details…</div></div>';
     document.body.appendChild(bg);
@@ -132,11 +133,11 @@
       return `<div class="p-row ${p.blocked ? 'blocked' : ''}">
         <div class="p-top"><div><b>${esc(p.supplier || 'Unknown supplier')}</b><div class="muted">Invoice ${esc(p.invoice_number || '(no number)')}${p.jobs.length ? ' · job #' + p.jobs.map(esc).join(', #') : ''}${p.due_date ? ' · due ' + esc(p.due_date.split('-').reverse().join('/')) : ''}</div></div>
           <div class="p-amt">${money(p.amount)}</div></div>
-        ${p.payee && data.mode === 'manual' && !p.blocked ? `<dl>${cp('Account name', p.payee.account_name || p.supplier || '')}${cp('BSB', String(p.payee.bsb).replace('-', ''), p.payee.bsb)}${cp('Account', p.payee.account_number)}
+        ${statement && !p.blocked ? '' : p.payee && data.mode === 'manual' && !p.blocked ? `<dl>${cp('Account name', p.payee.account_name || p.supplier || '')}${cp('BSB', String(p.payee.bsb).replace('-', ''), p.payee.bsb)}${cp('Account', p.payee.account_number)}
           ${cp('Amount', (p.amount_cents / 100).toFixed(2), money(p.amount))}${cp('Reference', p.reference)}${data.payer.remitter ? cp('From', data.payer.remitter) : ''}</dl>`
           : p.payee ? `<dl><dt>Pay to</dt><dd>${esc(p.payee.account_name || p.supplier)}</dd><dt>BSB / account</dt><dd>${acct(p.payee)}</dd><dt>Reference</dt><dd>${esc(p.reference)}</dd>
           <dt>From</dt><dd>${esc(data.payer.remitter || '')}</dd></dl>` : ''}
-        ${p.payee || p.printed ? checkHtml(p) : ''}
+        ${(p.payee || p.printed) && !(statement && p.check === 'first' && !p.blocked) ? checkHtml(p) : ''}
         ${p.blocked && !(p.check === 'mismatch') ? `<div class="p-check bad">Not paid: ${esc(p.blocked)}</div>` : ''}
         ${p.bpay && !p.payee ? `<div class="muted" style="margin-top:6px">BPAY biller ${esc(p.bpay.biller)}${p.bpay.ref ? ', ref ' + esc(p.bpay.ref) : ''}</div>` : ''}
         ${needDetails ? `<div class="p-form" data-form="${p.id}"><input name="bsb" placeholder="BSB" inputmode="numeric"><input name="account_number" placeholder="Account number" inputmode="numeric">
@@ -144,7 +145,7 @@
           <div class="muted" style="font-size:12px;margin-top:4px">Take them from a statement or a call to the supplier – they're checked against every invoice from them after this.</div>` : ''}
         ${p.warnings.filter((w) => !/couldn.t be checked/.test(w)).map((w) => `<div class="warn" style="margin-top:6px;font-size:13px">⚠ ${esc(w)}</div>`).join('')}
         ${!p.blocked ? folderHtml(p) : ''}
-        ${data.mode === 'manual' && !p.blocked ? `<div style="margin-top:10px;display:flex;justify-content:flex-end"><button class="go" data-paid-one="${p.id}">✓ I've paid it</button></div>` : ''}
+        ${data.mode === 'manual' && !p.blocked && !statement ? `<div style="margin-top:10px;display:flex;justify-content:flex-end"><button class="go" data-paid-one="${p.id}">✓ I've paid it</button></div>` : ''}
       </div>`;
     }
     const EMAIL = { done: (i) => `✓ email moved to ${esc(i.email_note || '')}`, waiting: () => 'filing the email…', not_found: (i) => `⚠ ${esc(i.email_note || 'email not found')}`, needs_reconnect: (i) => `⚠ ${esc(i.email_note)}`,
@@ -155,8 +156,36 @@
         <div class="p-amt">${money(p.amount)}</div></div>
         <div style="margin-top:6px"><button data-undo-one="${pay.id}" data-inv="${p.id}">↶ Undo – not paid</button></div></div>`;
     }
+    // a statement: the one payment that pays every invoice on it
+    function statementHtml(open) {
+      if (!open.length) return '';
+      const payees = new Set(open.map((p) => `${p.payee.bsb} ${p.payee.account_number}`));
+      if (payees.size > 1) return '<div class="p-check bad" style="margin-top:10px">These invoices aren\u2019t all paid to the same bank account, so they can\u2019t be paid as one – pay them one by one from 🧾 Bills.</div>';
+      const p = open[0]; const cents = open.reduce((x, q) => x + q.amount_cents, 0);
+      return `<div class="p-row" style="border:2px solid #10b981;background:#f3fbf7"><div class="p-top"><div><b>One payment for ${open.length} invoice${open.length === 1 ? '' : 's'}</b><div class="muted">${esc(p.supplier || '')}</div></div><div class="p-amt">${money(cents / 100)}</div></div>
+        <dl>${cp('Account name', p.payee.account_name || p.supplier || '')}${cp('BSB', String(p.payee.bsb).replace('-', ''), p.payee.bsb)}${cp('Account', p.payee.account_number)}
+        ${cp('Amount', (cents / 100).toFixed(2), money(cents / 100))}${cp('Reference', statement.reference)}${data.payer.remitter ? cp('From', data.payer.remitter) : ''}</dl>
+        ${open.some((q) => q.check === 'first') ? checkHtml(open.find((q) => q.check === 'first')) : ''}</div>`;
+    }
     function renderManual() {
       const open = data.plans.filter((p) => !p.blocked && !paidNow.has(p.id));
+      if (statement) {
+        const blocked = data.plans.filter((p) => p.blocked && !/Already paid/.test(p.blocked));
+        box.innerHTML = `<h3>💳 Pay statement ${esc(statement.number)}</h3>
+          <div class="muted">Pay the amount below in your own banking app (Copy fills each box), then press <b>✓ I've paid statement ${esc(statement.number)}</b>: every invoice on it is marked paid${data.moveEmail ? ' and its email filed' : ''}. Job Costs never connects to your bank.</div>
+          ${statementHtml(open)}
+          ${blocked.length ? `<div class="p-check warn" style="margin-top:10px">${blocked.length} invoice${blocked.length === 1 ? ' isn\u2019t' : 's aren\u2019t'} in this payment – see below.</div>` : ''}
+          ${data.plans.map((p) => (paidNow.has(p.id) ? paidRowHtml(p, paidNow.get(p.id)) : rowHtml(p))).join('')}
+          <div class="p-foot"><b>${open.length ? `${open.length} to pay · ${money(open.reduce((x, p) => x + p.amount_cents, 0) / 100)}` : paidNow.size ? '✓ All done' : 'Nothing can be paid yet'}</b><span class="sp"></span>
+            ${open.length && new Set(open.map((p) => `${p.payee.bsb} ${p.payee.account_number}`)).size === 1 ? `<button class="go" data-paid-all>✓ I've paid statement ${esc(statement.number)}</button>` : ''}<button data-x>${paidNow.size ? 'Done' : 'Close'}</button></div>`;
+        const waiting = [...paidNow.values()].some((pay) => (pay.items || []).some((i) => i.email_status === 'waiting'));
+        if (waiting) setTimeout(async () => {
+          if (!bg.isConnected) return;
+          for (const [id, pay] of paidNow) { try { paidNow.set(id, await call('/pay/' + pay.id)); } catch (e) { /* fine */ } }
+          renderManual();
+        }, 1500);
+        return;
+      }
       box.innerHTML = `<h3>💳 Pay ${data.plans.length === 1 ? 'this invoice' : data.plans.length + ' invoices'}</h3>
         <div class="muted">Check the details, pay ${data.plans.length === 1 ? 'it' : 'each one'} in your own banking app (Copy fills each box), then press <b>✓ I've paid it</b>.
           Job Costs never connects to your bank.</div>
@@ -197,7 +226,8 @@
     async function folderFor(p) {
       if (!data.moveEmail) return null;
       if (!mailPlan) await loadMailPlan();
-      const m = chosenFolder[p.id] ? { status: 'found', ...chosenFolder[p.id] } : (mailPlan || {})[p.id];
+      if (chosenFolder[p.id] && chosenFolder[p.id].skip) return { skip: true };
+      const m = chosenFolder[p.id] ? { status: 'found', chosen: true, ...chosenFolder[p.id] } : (mailPlan || {})[p.id];
       if (!m || m.status === 'none') return null; // no email to file (or no mailbox): nothing to ask
       // the supplier's folder was chosen (or confirmed) before: that's it – shown in the box, not asked again
       if (m.status === 'found' && m.id && m.chosen) return { id: m.id, path: m.path };
@@ -208,8 +238,10 @@
       for (const p of plans) {
         const f = await folderFor(p);
         if (f === 'cancel') break; // not marked paid
+        // the same supplier's other invoices go to the same folder (asked once, not for each)
+        if (f && f !== 'cancel') for (const q of plans) if (q !== p && q.supplier === p.supplier && !chosenFolder[q.id]) chosenFolder[q.id] = f;
         const confirm = { [p.id]: { amount_cents: p.amount_cents, bsb: p.payee.bsb, account_number: p.payee.account_number } };
-        const r = await call('/pay', { method: 'POST', body: JSON.stringify({ ids: [p.id], confirm, folders: f ? { [p.id]: f } : {} }) });
+        const r = await call('/pay', { method: 'POST', body: JSON.stringify({ ids: [p.id], confirm, folders: f ? { [p.id]: f } : {}, ...(statement ? { statement_id: statement.id } : {}) }) });
         paidNow.set(p.id, await call('/pay/' + r.id));
         paid = r.id;
       }
@@ -224,7 +256,7 @@
         ${missing ? `<div class="p-check bad" style="margin-top:10px">Fill in ${esc(payer.missing.join(', '))} in <a href="/settings?t=${encodeURIComponent(tok())}" target="_blank" rel="noopener">⚙ Settings → Paying suppliers</a> first.</div>` : ''}
         ${data.plans.map(rowHtml).join('')}
         ${ok.length ? `<div style="margin-top:10px;font-size:13px">From <b>${esc(payer.name || '')}</b> ${esc(payer.bsb || '')} ${esc(payer.account || '')}${data.moveEmail ? ` · each email is marked read and moved to <b>${esc(data.folder)} / <i>supplier</i></b>` : ''} · marked paid in Job Costs</div>` : ''}
-        <div class="p-foot"><b>${ok.length ? `${ok.length} payment${ok.length === 1 ? '' : 's'} · ${money(data.total)}` : 'Nothing can be paid yet'}</b><span class="sp"></span>
+        <div class="p-foot"><b>${ok.length ? `${statement ? `Statement ${esc(statement.number)}: one payment for ${ok.length} invoice${ok.length === 1 ? '' : 's'}, reference ${esc(statement.reference)}` : `${ok.length} payment${ok.length === 1 ? '' : 's'}`} · ${money(data.total)}` : 'Nothing can be paid yet'}</b><span class="sp"></span>
           <button data-x>Cancel</button><button class="go" data-go ${!ok.length || missing ? 'disabled' : ''}>✓ Confirm and make the payment file</button></div>`;
     }
     function doneHtml(p) {
@@ -282,7 +314,7 @@
           const ok = data.plans.filter((p) => !p.blocked);
           busy = true; b.disabled = true; b.textContent = 'Making the file…';
           const confirm = Object.fromEntries(ok.map((p) => [p.id, { amount_cents: p.amount_cents, bsb: p.payee.bsb, account_number: p.payee.account_number }]));
-          const r = await call('/pay', { method: 'POST', body: JSON.stringify({ ids: ok.map((p) => p.id), confirm, folders: chosenFolder }) });
+          const r = await call('/pay', { method: 'POST', body: JSON.stringify({ ids: ok.map((p) => p.id), confirm, folders: chosenFolder, ...(statement ? { statement_id: statement.id } : {}) }) });
           paid = r.id; busy = false;
           return doneHtml(await call('/pay/' + r.id));
         }

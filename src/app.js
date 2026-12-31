@@ -20,11 +20,11 @@ const mailfile = require('./mailfile');
 // Banks whose payment file (ABA) can be uploaded; the code goes in the file.
 const PAY_BANKS = { WBC: 'Westpac', ANZ: 'ANZ', CBA: 'CommBank', NAB: 'NAB', BQL: 'Bank of Queensland', BEN: 'Bendigo Bank', STG: 'St.George', SUN: 'Suncorp', MBL: 'Macquarie' };
 const { MISTAKE_REASONS, REASON_CODES } = require('./mistakes');
-const { mainJobNumber } = require('./db');
+const { mainJobNumber, exGst } = require('./db');
 
 const MAX_FILE_MB = 25;
 const page = (name) => fs.readFileSync(path.join(__dirname, '..', 'public', name), 'utf8');
-const PAGES = { card: page('card.html'), report: page('report.html'), inbox: page('inbox.html'), bills: page('bills.html'), checks: page('checks.html'), prices: page('prices.html'), stock: page('stock.html'), home: page('home.html'), settings: page('settings.html'), welcome: page('welcome.html'), picklist: page('picklist.html'), kits: page('kits.html') };
+const PAGES = { card: page('card.html'), report: page('report.html'), inbox: page('inbox.html'), bills: page('bills.html'), checks: page('checks.html'), prices: page('prices.html'), stock: page('stock.html'), home: page('home.html'), settings: page('settings.html'), welcome: page('welcome.html'), picklist: page('picklist.html'), kits: page('kits.html'), statements: page('statements.html') };
 
 /** undefined = not sent, null/'' = clear, a known code = set; anything else is invalid. */
 function parseReason(value) {
@@ -971,7 +971,7 @@ window.addEventListener('message', function (e) {
   app.get('/summary', (req, res) => res.redirect(`/card?t=${encodeURIComponent(String(req.query.t || ''))}`));
 
   // Reports and Inbox pages (opened from the card, using the card's session).
-  for (const name of ['report', 'inbox', 'bills', 'checks', 'prices', 'stock', 'home', 'settings', 'welcome', 'picklist', 'kits']) {
+  for (const name of ['report', 'inbox', 'bills', 'checks', 'prices', 'stock', 'home', 'settings', 'welcome', 'picklist', 'kits', 'statements']) {
     app.get(`/${name}`, (req, res) => {
       const sess = sessionFrom(req.query.t);
       if (!sess) {
@@ -2127,8 +2127,17 @@ window.addEventListener('message', function (e) {
     }
     const lines = plans.map((p) => ({ invoice_id: p.id, amount_cents: p.amount_cents, reference: p.reference, bsb: aba.normBsb(p.payee.bsb),
       account_number: aba.normAccount(p.payee.account_number), account_name: p.payee.account_name || p.supplier }));
+    // paying one of our statements: one payment for all its invoices, with the statement's reference
+    const stmt = req.body?.statement_id ? repo.getSupplierStatement(req.account, req.body.statement_id) : null;
+    if (req.body?.statement_id && !stmt) return res.status(404).json({ error: 'Statement not found' });
+    if (stmt) {
+      if (!lines.every((l) => stmt.invoice_ids.includes(l.invoice_id))) return res.status(400).json({ error: 'Those invoices aren’t all on this statement' });
+      if (new Set(lines.map((l) => `${l.bsb} ${l.account_number}`)).size > 1) return res.status(409).json({ error: 'The invoices on this statement aren’t all paid to the same bank account – pay them one by one from Bills', changed: true });
+      for (const l of lines) l.reference = `STATEMENT ${stmt.number}`;
+    }
+    const bankLines = stmt && lines.length ? [{ ...lines[0], amount_cents: lines.reduce((x, l) => x + l.amount_cents, 0) }] : lines;
     let file = '';
-    if (fileMode) try { file = aba.buildAba({ payer: payerOf(st), lines: lines.map((l) => ({ bsb: l.bsb, account: l.account_number, name: l.account_name, amountCents: l.amount_cents, reference: l.reference })) }); }
+    if (fileMode) try { file = aba.buildAba({ payer: payerOf(st), lines: bankLines.map((l) => ({ bsb: l.bsb, account: l.account_number, name: l.account_name, amountCents: l.amount_cents, reference: l.reference })) }); }
     catch (e) { return res.status(400).json({ error: e.message }); }
     // the first payment to a supplier saves their bank details (from then on they're checked against every invoice)
     for (const p of plans) if (p.payee.from === 'invoice') repo.savePayee(req.account, p.supplier, p.payee);
@@ -2282,6 +2291,141 @@ window.addEventListener('message', function (e) {
       n++;
     }
     res.json({ ok: true, updated: n, skipped });
+  });
+
+  // ---------- Statements we make: a supplier's invoices summed into one amount to pay ----------
+  // Same supplier however it's written on the invoices ("Fine Tuned Garage Doors Pty Ltd" = "Fine Tuned Garage Doors")
+  const supplierKey = (s) => String(s || '').toLowerCase().replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ')
+    .replace(/\b(pty|ltd|limited|p l|the|co|inc|australia|aust|group)\b/g, ' ').replace(/\s+/g, ' ').trim();
+  const invDay = (i) => String(i.invoice_date || i.created_at || '').slice(0, 10);
+  /** Each invoice's paid state: 'paid' | 'part' | 'unpaid' (and when it was paid). */
+  function paidStates(ids) {
+    if (!ids.length) return new Map();
+    return new Map(repo.db.prepare(`SELECT invoice_id, COUNT(*) AS n, SUM(paid) AS p, MAX(paid_at) AS at FROM items WHERE invoice_id IN (${ids.map(Number).join(',')}) GROUP BY invoice_id`).all()
+      .map((r) => [r.invoice_id, { state: !r.n ? 'unpaid' : r.p >= r.n ? 'paid' : r.p > 0 ? 'part' : 'unpaid', at: r.at }]));
+  }
+  /** The account's invoices that can go on a statement: read, not a duplicate, an amount to pay. */
+  const statementable = (accountUUID) => repo.db.prepare(`SELECT * FROM invoices WHERE account_uuid IS ? AND status = 'ready' AND supplier IS NOT NULL AND supplier <> ''`).all(accountUUID);
+  const invRow = (i, states, openOn) => {
+    const ps = states.get(i.id) || { state: 'unpaid' };
+    const jobs = repo.jobsOnInvoice(i.id).map((j) => j.job_number).filter(Boolean);
+    const stockJob = i.stock_job_uuid ? repo.getJob(i.stock_job_uuid) : null;
+    return { id: i.id, supplier: i.supplier, invoice_number: i.invoice_number, invoice_date: invDay(i), due_date: i.due_date, total: i.total, tax: i.tax,
+      total_ex: exGst(i.total, i.tax), jobs: stockJob && stockJob.job_number ? [stockJob.job_number] : jobs, in_stock: !!i.kept_as_stock,
+      paid: ps.state, paid_at: ps.at || null, on_statement: openOn ? openOn.get(i.id) || null : null, file: !!i.file_path, mime_type: i.mime_type };
+  };
+  /** A statement as shown: its invoices as they are now, and whether it's paid. */
+  function statementView(accountUUID, st) {
+    const invs = st.invoice_ids.map((id) => repo.getInvoice(id)).filter((i) => i && (i.account_uuid ?? null) === accountUUID);
+    const states = paidStates(invs.map((i) => i.id));
+    const rows = invs.map((i) => invRow(i, states)).sort((a, b) => a.invoice_date.localeCompare(b.invoice_date) || a.id - b.id);
+    const unpaid = rows.filter((r) => r.paid !== 'paid');
+    const status = !rows.length ? 'empty' : !unpaid.length ? 'paid' : unpaid.length < rows.length ? 'part' : 'unpaid';
+    if (status === 'paid' && !st.paid_at) { st.paid_at = rows.map((r) => r.paid_at).filter(Boolean).sort().pop() || new Date().toISOString(); repo.setSupplierStatementPaid(accountUUID, st.id, st.paid_at); }
+    if (status !== 'paid' && st.paid_at) { st.paid_at = null; repo.setSupplierStatementPaid(accountUUID, st.id, null); } // marked unpaid again
+    const sum = (arr, k) => Math.round(arr.reduce((x, r) => x + (Number(r[k]) || 0), 0) * 100) / 100;
+    return { id: st.id, number: st.number, reference: `STATEMENT ${st.number}`, supplier: st.supplier, date_from: st.date_from, date_to: st.date_to, unpaid_only: !!st.unpaid_only,
+      created_at: st.created_at, paid_at: st.paid_at, status, invoices: rows, total: sum(rows, 'total'), total_ex: sum(rows, 'total_ex'),
+      to_pay: sum(unpaid, 'total'), count: rows.length, unpaid_count: unpaid.length };
+  }
+  // unpaid statements each invoice is on (so it isn't put on two by mistake)
+  function openStatementOf(accountUUID) {
+    const m = new Map();
+    for (const st of repo.listSupplierStatements(accountUUID)) {
+      if (st.paid_at) continue;
+      for (const id of st.invoice_ids) if (!m.has(id)) m.set(id, { id: st.id, number: st.number });
+    }
+    return m;
+  }
+  api.get('/statements', (req, res) => {
+    const all = statementable(req.account);
+    const states = paidStates(all.map((i) => i.id));
+    const sup = new Map(); // supplier key → { name, names, count, unpaid, unpaid_total, last }
+    for (const i of all) {
+      const k = supplierKey(i.supplier); if (!k) continue;
+      const g = sup.get(k) || { key: k, name: i.supplier, names: new Set(), count: 0, unpaid: 0, unpaid_total: 0, last: '' };
+      g.names.add(i.supplier); g.count++;
+      if ((states.get(i.id) || { state: 'unpaid' }).state !== 'paid' && i.total > 0) { g.unpaid++; g.unpaid_total += i.total; }
+      if (invDay(i) > g.last) { g.last = invDay(i); g.name = i.supplier; } // the newest spelling
+      sup.set(k, g);
+    }
+    res.json({
+      suppliers: [...sup.values()].map((g) => ({ ...g, names: [...g.names], unpaid_total: Math.round(g.unpaid_total * 100) / 100 })).sort((a, b) => b.unpaid - a.unpaid || a.name.localeCompare(b.name)),
+      statements: repo.listSupplierStatements(req.account).map((st) => { const v = statementView(req.account, st); delete v.invoices; return v; }),
+    });
+  });
+  // a supplier's invoices to choose from: ?supplier=<key>&from=&to=&unpaid=1
+  api.get('/statements/invoices', (req, res) => {
+    const key = supplierKey(req.query.supplier);
+    if (!key) return res.status(400).json({ error: 'Choose a supplier' });
+    const from = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.from || '')) ? String(req.query.from) : null;
+    const to = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.to || '')) ? String(req.query.to) : null;
+    const unpaidOnly = req.query.unpaid !== '0';
+    const mine = statementable(req.account).filter((i) => supplierKey(i.supplier) === key);
+    const states = paidStates(mine.map((i) => i.id));
+    const openOn = openStatementOf(req.account);
+    // a second copy of the same invoice (same file, or same number and amount): never counted twice
+    const copyOf = new Map();
+    for (const i of mine) { const tw = repo.twinOf(i, mine); if (tw && (tw.paid || tw.id < i.id)) copyOf.set(i.id, tw); }
+    const rows = mine.filter((i) => !copyOf.has(i.id)).map((i) => invRow(i, states, openOn)).sort((a, b) => a.invoice_date.localeCompare(b.invoice_date) || a.id - b.id);
+    const inRange = (r) => (!from || r.invoice_date >= from) && (!to || r.invoice_date <= to);
+    const fits = (r) => r.total > 0 && (!unpaidOnly || r.paid !== 'paid');
+    res.json({
+      invoices: rows.filter((r) => inRange(r) && fits(r)),
+      // unpaid ones left out by the dates (e.g. last month's that are still owing)
+      older_unpaid: rows.filter((r) => !inRange(r) && r.total > 0 && r.paid !== 'paid').length,
+      credits: rows.filter((r) => inRange(r) && r.total < 0 && r.paid !== 'paid'),
+    });
+  });
+  api.post('/statements', (req, res) => {
+    const ids = [...new Set((Array.isArray(req.body?.ids) ? req.body.ids : []).map(Number).filter(Number.isInteger))].slice(0, 300);
+    if (!ids.length) return res.status(400).json({ error: 'Tick at least one invoice' });
+    const invs = ids.map((id) => repo.getInvoice(id)).filter((i) => i && (i.account_uuid ?? null) === req.account && i.status === 'ready' && i.total > 0);
+    if (invs.length !== ids.length) return res.status(400).json({ error: 'Some of those invoices can’t go on a statement (not read yet, or a credit note) – reload and try again' });
+    if (invs.some((i) => { const tw = repo.twinOf(i, invs); return tw && tw.id !== i.id; })) return res.status(400).json({ error: 'Two of those are copies of the same invoice – tick only one' });
+    const keys = new Set(invs.map((i) => supplierKey(i.supplier)));
+    if (keys.size !== 1) return res.status(400).json({ error: 'A statement is for one supplier – these invoices are from more than one' });
+    const date = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) ? String(v) : null);
+    const total = Math.round(invs.reduce((x, i) => x + i.total, 0) * 100) / 100;
+    const supplier = String(req.body?.supplier || '').trim() && supplierKey(req.body.supplier) === [...keys][0] ? String(req.body.supplier).trim().slice(0, 120) : invs[invs.length - 1].supplier;
+    const id = repo.createSupplierStatement(req.account, { supplier, dateFrom: date(req.body?.from), dateTo: date(req.body?.to), unpaidOnly: req.body?.unpaid !== false, invoiceIds: invs.map((i) => i.id), total });
+    res.status(201).json(statementView(req.account, repo.getSupplierStatement(req.account, id)));
+  });
+  api.get('/statements/:id', (req, res) => {
+    const st = repo.getSupplierStatement(req.account, req.params.id);
+    if (!st) return res.status(404).json({ error: 'Statement not found' });
+    res.json(statementView(req.account, st));
+  });
+  // deleting a statement leaves its invoices as they are (paid or not)
+  api.delete('/statements/:id', (req, res) => (repo.deleteSupplierStatement(req.account, req.params.id) ? res.json({ ok: true }) : res.status(404).json({ error: 'Statement not found' })));
+  // the statement as a document: to print, save as PDF, or keep
+  api.get('/statements/:id/document', (req, res) => {
+    const st = repo.getSupplierStatement(req.account, req.params.id);
+    if (!st) return res.status(404).type('html').send('Statement not found');
+    const v = statementView(req.account, st);
+    const set = settingsFor(req.account);
+    const e = (x) => String(x ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const m = (n) => (Number(n) || 0).toLocaleString('en-AU', { style: 'currency', currency: 'AUD' });
+    const d = (x) => (x ? new Date(String(x).slice(0, 10) + 'T00:00:00Z').toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }) : '');
+    const period = v.date_from || v.date_to ? `${v.date_from ? d(v.date_from) : 'Up'} – ${v.date_to ? d(v.date_to) : 'now'}`.replace(/^Up – /, 'Up to ') : 'All dates';
+    const payee = repo.getPayee(req.account, v.supplier) || (v.invoices.length ? repo.getPayee(req.account, repo.getInvoice(v.invoices[0].id).supplier) : null);
+    res.set('Cache-Control', 'no-store').type('html').send(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Statement ${v.number} – ${e(v.supplier)}</title>
+<style>body{font:14px/1.45 "Segoe UI",Arial,sans-serif;color:#17312b;margin:0;background:#f4f7f6}.doc{max-width:820px;margin:20px auto;background:#fff;padding:34px 38px;border-radius:14px;box-shadow:0 4px 20px rgba(0,0,0,.06)}
+h1{margin:0;font-size:26px}.top{display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap;margin-bottom:22px}.muted{color:#6b8a82}table{width:100%;border-collapse:collapse;margin-top:8px}
+th{text-align:left;font-size:12px;color:#6b8a82;border-bottom:2px solid #e3ece9;padding:7px 6px}td{padding:7px 6px;border-bottom:1px solid #eef3f1}.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+tfoot td{font-weight:800;border-bottom:0;font-size:15px}.pay{margin-top:24px;padding:16px 18px;border:2px solid #10b981;border-radius:12px;display:flex;justify-content:space-between;gap:14px;flex-wrap:wrap;align-items:center}
+.pay .amt{font-size:28px;font-weight:800}.paid{color:#059669;font-weight:800}.bar{max-width:820px;margin:14px auto 0;display:flex;gap:8px}.bar button{font:inherit;font-weight:700;border:1px solid #d6e2de;background:#fff;border-radius:10px;padding:7px 14px;cursor:pointer}
+@media print{body{background:#fff}.doc{box-shadow:none;margin:0;max-width:none;padding:0}.bar{display:none}}</style></head><body>
+<div class="bar"><button onclick="print()">🖨 Print / save as PDF</button></div>
+<div class="doc"><div class="top"><div><h1>Statement ${v.number}</h1><div class="muted">${e(period)} · made ${e(d(v.created_at))}</div></div>
+<div style="text-align:right"><div class="muted">Supplier</div><div style="font-size:17px;font-weight:800">${e(v.supplier)}</div>${set.business_name || set.pay_account_name ? `<div class="muted" style="margin-top:6px">From ${e(set.business_name || set.pay_account_name)}</div>` : ''}</div></div>
+<table><thead><tr><th>Date</th><th>Invoice</th><th>Job</th><th class="n">Ex GST</th><th class="n">GST</th><th class="n">Inc GST</th><th>Paid</th></tr></thead><tbody>
+${v.invoices.map((r) => `<tr><td>${e(d(r.invoice_date))}</td><td>${e(r.invoice_number || '–')}</td><td>${r.jobs.length ? '#' + r.jobs.map(e).join(', #') : r.in_stock ? 'Stock' : '–'}</td>
+<td class="n">${m(r.total_ex)}</td><td class="n">${m(r.total - r.total_ex)}</td><td class="n">${m(r.total)}</td><td>${r.paid === 'paid' ? '<span class="paid">✓</span>' : ''}</td></tr>`).join('')}</tbody>
+<tfoot><tr><td colspan="3">${v.count} invoice${v.count === 1 ? '' : 's'}</td><td class="n">${m(v.total_ex)}</td><td class="n">${m(v.total - v.total_ex)}</td><td class="n">${m(v.total)}</td><td></td></tr></tfoot></table>
+<div class="pay"><div><div class="muted">${v.status === 'paid' ? 'Paid' : 'Amount to pay'}</div><div class="amt">${m(v.status === 'paid' ? v.total : v.to_pay)}</div>${v.status === 'part' ? `<div class="muted">${m(v.total - v.to_pay)} of ${m(v.total)} paid already</div>` : ''}</div>
+<div>${v.status === 'paid' ? `<div class="paid">✓ Paid ${e(d(v.paid_at))}</div>` : ''}${payee ? `<div><span class="muted">To</span> <b>${e(payee.account_name || v.supplier)}</b></div><div><span class="muted">BSB</span> <b>${e(payee.bsb)}</b> <span class="muted">Account</span> <b>${e(payee.account_number)}</b></div>` : ''}
+<div><span class="muted">Reference</span> <b>${e(v.reference)}</b></div></div></div></div></body></html>`);
   });
 
   // ---------- Statement check: price lists, rules, checks ----------
